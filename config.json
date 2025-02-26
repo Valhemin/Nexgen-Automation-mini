@@ -1,0 +1,5 @@
+{
+    "apiUrl": "http://127.0.0.1:19995",
+    "max_threads": 3,
+    "time_retry": 2
+}
