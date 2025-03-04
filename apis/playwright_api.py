@@ -38,7 +38,7 @@ class PlaywrightAPI:
             if contexts:
                 self.context = contexts[0]
                 # Lấy page đầu tiên đã có
-                pages = self.context.pages
+                pages = self.get_all_pages()
                 if pages:
                     self.page = pages[0]
                     return self.page
@@ -61,11 +61,11 @@ class PlaywrightAPI:
     
     async def get_page_default(self) -> AsyncPage:
         """Get the default page in the current browser context"""
-        return self.page
+        return await self.page
 
-    async def get_pages(self) -> List[AsyncPage]:
+    async def get_all_pages(self) -> List[AsyncPage]:
         """Get all open pages"""
-        return self.context.pages
+        return await self.context.pages
 
     async def switch_page(self, page_index: int):
         """
@@ -73,7 +73,7 @@ class PlaywrightAPI:
         Args:
             page_index: Index of the page to switch to (0-based)
         """
-        pages = await self.get_pages()
+        pages = await self.get_all_pages()
         if 0 <= page_index < len(pages):
             self.page = pages[page_index]
             await self.page.bring_to_front()
@@ -84,9 +84,9 @@ class PlaywrightAPI:
     async def sleep(self, seconds: int):
         await asyncio.sleep(seconds)
         
-    async def open_url(self, url: str, page: Optional[AsyncPage] = None, wait_until: Literal['commit', 'domcontentloaded', 'load', 'networkidle'] = "load"):
+    async def open_url(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 40000, wait_until: Literal['commit', 'domcontentloaded', 'load', 'networkidle'] = "load"):
         target_page: AsyncPage = page if page else self.page
-        await target_page.goto(url, wait_until=wait_until, timeout=40000)
+        await target_page.goto(url, wait_until=wait_until, timeout=timeout)
         
     async def reload(self, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
@@ -97,8 +97,7 @@ class PlaywrightAPI:
         Lấy URL trang hiện tại
         """
         target_page: AsyncPage = page if page else self.page
-        return target_page.url
-
+        return await target_page.url
         
     async def go_back(self, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
@@ -112,7 +111,7 @@ class PlaywrightAPI:
             url: URL pattern to match for closing tab
         """
         try:
-            pages = await self.context.pages
+            pages = await self.get_all_pages()
             
             # Trường hợp đóng tab dựa trên URL
             if url:
@@ -127,7 +126,7 @@ class PlaywrightAPI:
                     if target_page == self.page:
                         await target_page.close()
                         # Chuyển sang tab đầu tiên còn lại nếu có
-                        remaining_pages = await self.context.pages
+                        remaining_pages = await self.get_all_pages()
                         if remaining_pages:
                             self.page = remaining_pages[0]
                     else:
@@ -138,7 +137,7 @@ class PlaywrightAPI:
             if tab_index is None:
                 await self.page.close()
                 # Chuyển sang tab đầu tiên còn lại nếu có
-                remaining_pages = await self.context.pages
+                remaining_pages = await self.get_all_pages()
                 if remaining_pages:
                     self.page = remaining_pages[0]
                 return
@@ -150,7 +149,7 @@ class PlaywrightAPI:
                 # Nếu đang đóng tab hiện tại
                 if target_page == self.page:
                     await target_page.close()
-                    remaining_pages = await self.context.pages
+                    remaining_pages = await self.get_all_pages()
                     if remaining_pages:
                         self.page = remaining_pages[0]
                 else:
@@ -172,20 +171,24 @@ class PlaywrightAPI:
             await self.playwright.stop()
 
     # Interaction
-    async def click(self, selector: str, page: Optional[AsyncPage] = None, button: Literal['left', 'middle', 'right'] = 'left', click_count: int = 1, delay: int = 1):
+    async def click(self, selector: str, page: Optional[AsyncPage] = None, button: Literal['left', 'middle', 'right'] = 'left', click_count: int = 1, delay: float = 0.5, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.click(selector, delay=delay, button=button, click_count=click_count)
+        await target_page.click(selector, delay=delay, button=button, click_count=click_count, timeout=timeout)
         
-    async def dblclick(self, selector: str, page: Optional[AsyncPage] = None):
+    async def dblclick(self, selector: str, page: Optional[AsyncPage] = None, delay: float = 0.5, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.dblclick(selector)
+        await target_page.dblclick(selector, delay=delay, timeout=timeout)
+        
+    async def hover(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
+        target_page: AsyncPage = page if page else self.page
+        await target_page.hover(selector, timeout=timeout)
     
-    async def click_and_hold(self, selector: str, duration: float = 1.0, page: Optional[AsyncPage] = None):
+    async def click_and_hold(self, selector: str, delay: float = 1.0, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """
         Click và giữ element trong n giây
         Args:
             selector: Selector của element
-            duration: Thời gian giữ (giây)
+            delay: Thời gian giữ (giây)
             page: Optional specific page
         """
         target_page: AsyncPage = page if page else self.page
@@ -203,14 +206,14 @@ class PlaywrightAPI:
         # Click và giữ
         await target_page.mouse.move(x, y)
         await target_page.mouse.down()
-        await asyncio.sleep(duration)
+        await self.sleep(delay)
         await target_page.mouse.up()
 
-        
-    async def hover_and_click(self, hover_selector: str, click_selector: str):
+    async def hover_and_click(self, hover_selector: str, click_selector: str, delay: float = 1.0, timeout: int = 5000):
         """Hover over one element then click another"""
-        await self.hover(hover_selector)
-        await self.click(click_selector)
+        await self.hover(hover_selector, timeout=timeout)
+        await self.sleep(delay)
+        await self.click(click_selector, timeout=timeout)
         
     async def touch_element(
         self,
@@ -220,7 +223,8 @@ class PlaywrightAPI:
         num_position_tap: int = 1,
         tap_count: int = 100,
         time_limit: int | None = None,
-        delay: float = 1
+        delay: float = 1,
+        timeout: int = 5000
     ):
         """Nếu tap_count được truyền, hàm sẽ đếm số lần chạm và dừng khi đạt số lượng tap_count.
         Nếu chỉ có time_limit (ms), hàm sẽ chạm liên tục với khoảng cách giữa các lần chạm là 0 - 300ms cho đến khi hết thời gian time_limit.
@@ -319,14 +323,14 @@ class PlaywrightAPI:
             if time_limit is not None:
                 time_limit = time_limit * 1000
             # Tìm phần tử để thực hiện chạm
-            element = self.wait_for_selector(selector, page=target_page)
+            element = await self.wait_for_selector(selector, page=target_page, timeout=timeout)
             await self.run_js(script, page=target_page)
-            self.sleep(delay)
+            await self.sleep(delay)
             
         except Exception as e:
             print(f"Không tìm thấy element {selector} để touch. Error: {e}")
         
-    async def type(self, selector: str, text: str, page: Optional[AsyncPage] = None, human_like: bool = True, delay: int = None):
+    async def type(self, selector: str, text: str, page: Optional[AsyncPage] = None, human_like: bool = True, delay: float = 0.3, timeout: int = 5000):
         """
         Type text into an element with human-like behavior
         Args:
@@ -338,7 +342,7 @@ class PlaywrightAPI:
         
         # Đảm bảo element tồn tại và có thể tương tác
         target_page: AsyncPage = page if page else self.page
-        element = target_page.query_selector(selector)
+        element = await target_page.query_selector(selector)
         await element.focus()
 
         if human_like:
@@ -370,33 +374,33 @@ class PlaywrightAPI:
                 if random.random() < special_events['typo'] and char.isalnum():
                     # Gõ một ký tự sai
                     wrong_char = random.choice('abcdefghijklmnopqrstuvwxyz')
-                    target_page.keyboard.type(wrong_char)
-                    target_page.wait_for_timeout(random.randint(200, 400))
+                    await target_page.keyboard.type(wrong_char)
+                    await target_page.wait_for_timeout(random.randint(200, 400))
                     # Xóa ký tự sai
-                    target_page.keyboard.press('Backspace')
-                    target_page.wait_for_timeout(random.randint(200, 400))
+                    await target_page.keyboard.press('Backspace')
+                    await target_page.wait_for_timeout(random.randint(200, 400))
 
                 # Gõ ký tự đúng
-                target_page.keyboard.type(char)
+                await target_page.keyboard.type(char)
 
                 # Áp dụng delay theo mode hiện tại
                 min_delay, max_delay = delays[current_mode]
                 typing_delay = random.randint(min_delay, max_delay)
-                target_page.wait_for_timeout(typing_delay)
+                await target_page.wait_for_timeout(typing_delay)
 
                 # Thêm một số hành vi đặc biệt
                 if char in '.!?,:' and i < len(text) - 1:
                     # Pause lâu hơn sau dấu câu
-                    target_page.wait_for_timeout(random.randint(400, 800))
+                    await target_page.wait_for_timeout(random.randint(400, 800))
                 elif char == ' ':
                     # Pause ngắn sau khoảng trắng
-                    target_page.wait_for_timeout(random.randint(100, 300))
+                    await target_page.wait_for_timeout(random.randint(100, 300))
 
         else:
             # Gõ bình thường với delay cố định nếu không cần human-like
-            target_page.type(selector, text, delay=delay or 0)
+            await target_page.type(selector, text, delay=delay or 0)
             
-    async def key_press(self, sequence: List[str], delay: int = 100):
+    async def keyboards_press_multi(self, sequence: List[str], delay: float = 100):
         """
         Mô phỏng một chuỗi các phím được nhấn
         Args:
@@ -405,30 +409,30 @@ class PlaywrightAPI:
         """
         for key in sequence:
             await self.keyboard_press(key)
-            await asyncio.sleep(delay / 1000)
+            await self.sleep(delay / 1000)
         
-    async def fill(self, selector: str, value: str, page: Optional[AsyncPage] = None):
+    async def fill(self, selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Ghi giá trị ngay lập tức vào một element"""
         target_page: AsyncPage = page if page else self.page
-        await target_page.fill(selector, value)
+        await target_page.fill(selector, value, timeout=timeout)
         
-    async def press(self, selector: str, key: str, page: Optional[AsyncPage] = None):
+    async def press(self, selector: str, key: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.press(selector, key)
+        await target_page.press(selector, key, timeout=timeout)
         
-    async def check(self, selector: str, page: Optional[AsyncPage] = None):
+    async def check(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.check(selector)
+        await target_page.check(selector, timeout=timeout)
         
-    async def uncheck(self, selector: str, page: Optional[AsyncPage] = None):
+    async def uncheck(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.uncheck(selector)
+        await target_page.uncheck(selector, timeout=timeout)
         
-    async def select_option(self, selector: str, value: Union[str, List[str]], page: Optional[AsyncPage] = None):
+    async def select_option(self, selector: str, value: Union[str, List[str]], page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.select_option(selector, value)
+        await target_page.select_option(selector, value, timeout=timeout)
         
-    async def scroll_to_element(self, selector: str, page: Optional[AsyncPage] = None):
+    async def scroll_to_element(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """
         Scroll đến element
         Args:
@@ -452,11 +456,11 @@ class PlaywrightAPI:
         await target_page.evaluate(f"window.scrollBy({x}, {y})")
 
     # State
-    async def wait_for_selector(self, selector: str, page: Optional[AsyncPage] = None, state: str = "visible"):
+    async def wait_for_selector(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000, state: str = "visible"):
         target_page: AsyncPage = page if page else self.page
-        return target_page.wait_for_selector(selector, state=state)
+        return await target_page.wait_for_selector(selector, state=state, timeout=timeout)
     
-    async def wait_for_load_state(self, page: Optional[AsyncPage] = None, state: Literal['domcontentloaded', 'load', 'networkidle'] = "load", timeout: int = None):
+    async def wait_for_load_state(self, page: Optional[AsyncPage] = None, state: Literal['domcontentloaded', 'load', 'networkidle'] = "load", timeout: int = 5000):
         try:
             target_page: AsyncPage = page if page else self.page
             options = {}
@@ -469,21 +473,17 @@ class PlaywrightAPI:
             raise Exception(f"Timeout waiting for page load state '{state}': {str(e)}")
         
     # Content
-    async def get_text(self, selector: str, page: Optional[AsyncPage] = None) -> str:
+    async def get_text(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> str:
         target_page: AsyncPage = page if page else self.page
-        return target_page.text_content(selector)
+        return await target_page.text_content(selector, timeout=timeout)
     
-    async def get_attribute(self, selector: str, name: str, page: Optional[AsyncPage] = None) -> Optional[str]:
+    async def get_attribute(self, selector: str, name: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> Optional[str]:
         target_page: AsyncPage = page if page else self.page
-        return target_page.get_attribute(selector, name)
+        return await target_page.get_attribute(selector, name, timeout=timeout)
     
-    async def get_inner_html(self, selector: str, page: Optional[AsyncPage] = None) -> str:
+    async def get_inner_html(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> str:
         target_page: AsyncPage = page if page else self.page
-        return target_page.inner_html(selector)
-        
-    async def get_inner_text(self, selector: str, page: Optional[AsyncPage] = None) -> str:
-        target_page: AsyncPage = page if page else self.page
-        return target_page.inner_text(selector)
+        return await target_page.inner_html(selector, timeout=timeout)
 
     # DOM
     async def element_exists(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> bool:
@@ -495,11 +495,11 @@ class PlaywrightAPI:
         except:
             return False
 
-    async def count_elements(self, selector: str, page: Optional[AsyncPage] = None) -> int:
+    async def count_elements(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> int:
         try:
             target_page: AsyncPage = page if page else self.page
             try:
-                await self.wait_for_selector(selector)
+                await self.wait_for_selector(selector, page=target_page, timeout=timeout)
             except Exception:
                 return 0
                     
@@ -509,7 +509,7 @@ class PlaywrightAPI:
         except Exception as e:
             raise Exception(f"Error counting elements with selector '{selector}': {str(e)}")
         
-    async def download_image_from_element(self, selector: str, save_path: str, page: Optional[AsyncPage] = None):
+    async def download_image_from_element(self, selector: str, save_path: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """
         Tải ảnh từ src của element
         Args:
@@ -547,16 +547,21 @@ class PlaywrightAPI:
         await target_page.wait_for_event(event, timeout=timeout)
     
     async def run_js(self, expression: str, page: Optional[AsyncPage] = None) -> Any:
+        # Hàm này chỉ chạy js bình thường nếu có kết quả thì trả kết quả về như chuỗi, số hay dữ liệu gì đó
         target_page: AsyncPage = page if page else self.page
-        return target_page.evaluate(expression)
+        return await target_page.evaluate(expression)
     
     async def run_js_2(self, expression: str, page: Optional[AsyncPage] = None) -> Any:
+        # Hàm này trả về element và có thể thực hiện thao tác trên element đó luôn
+        # Ví dụ 2: Lấy DOM element 
+        # element_handle = await api.run_js_2('document.querySelector("button.submit")')  
+        # Trả về JSHandle tham chiếu đến button element
+
+        # Bạn có thể tiếp tục tương tác với JSHandle:
+        # await element_handle.click()
+        
         target_page: AsyncPage = page if page else self.page
-        return target_page.evaluate_handle(expression)
-    
-    async def execute_js_function(self, function_body: str, *args):
-        """Execute arbitrary JavaScript function with arguments"""
-        return await self.page.evaluate(f"({function_body})(...arguments)", *args)
+        return await target_page.evaluate_handle(expression)
     
     async def copy_to_clipboard(self, text: str, page: Optional[AsyncPage] = None):
         """
@@ -578,7 +583,7 @@ class PlaywrightAPI:
             }});
         """)
 
-    async def paste_from_clipboard(self, selector: str, page: Optional[AsyncPage] = None):
+    async def paste_from_clipboard(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """
         Paste nội dung từ clipboard vào element
         Args:
@@ -588,27 +593,20 @@ class PlaywrightAPI:
         target_page: AsyncPage = page if page else self.page
         
         # Focus vào element
-        await target_page.focus(selector)
+        await target_page.focus(selector, timeout=timeout)
         
         # Paste using keyboard shortcut
         if await target_page.evaluate('navigator.platform').lower().startswith('mac'):
             await target_page.keyboard.press('Meta+V')
         else:
             await target_page.keyboard.press('Control+V')
-
-    # Frame handling
-    async def wait_for_iframe_navigation(self, frame):
-        """
-        Wait for a specific frame to finish navigation
-        """
-        await frame.wait_for_navigation()
         
-    async def connect_to_iframe_by_xpath(self, selector: str, page: Optional[AsyncPage] = None) -> Optional[AsyncPage]:
+    async def connect_to_iframe_by_xpath(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> Optional[AsyncPage]:
         """Switch context to an iframe"""
         try:
             # Đợi iframe xuất hiện
             target_page: AsyncPage = page if page else self.page
-            await self.wait_for_selector(selector, page=target_page)
+            await self.wait_for_selector(selector, page=target_page, timeout=timeout)
             
             # Lấy frame object
             return await target_page.frame_locator(selector).frame_locator("iframe").first
@@ -618,12 +616,12 @@ class PlaywrightAPI:
     async def connect_to_iframe_by_name(self, name: str, page: Optional[AsyncPage] = None) -> Optional[AsyncPage]:
         """Lấy frame theo tên"""
         target_page: AsyncPage = page if page else self.page
-        return target_page.frame(name)
+        return await target_page.frame(name)
     
     async def connect_to_extension(self, id: str) -> Optional[AsyncPage]:
         """Switch context to an extension"""
         try:
-            pages = self.get_pages()
+            pages = await self.get_all_pages()
             for page in pages:
                 if f"chrome-extension://{id}" in page.url:
                     await page.bring_to_front()
@@ -632,31 +630,28 @@ class PlaywrightAPI:
         except Exception as e:
             raise Exception(f"Failed to switch to extension: {str(e)}")
     
-    async def get_iframes(self, page: Optional[AsyncPage] = None) -> List:
+    async def get_all_iframes(self, page: Optional[AsyncPage] = None) -> List:
         """Lấy danh sách tất cả frames trong trang"""
         target_page: AsyncPage = page if page else self.page
-        return target_page.frames
+        return await target_page.frames
     
     async def connect_to_main_frame(self, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
-        return target_page.main_frame
+        return await target_page.main_frame
 
     # File handling
-    async def set_input_files(self, selector: str, files: Union[str, List[str]], page: Optional[AsyncPage] = None):
+    async def upload_file(self, selector: str, file_path: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.set_input_files(selector, files)
-    
-    async def upload_file(self, selector: str, file_path: str, page: Optional[AsyncPage] = None):
-        target_page: AsyncPage = page if page else self.page
-        await target_page.set_input_files(selector, file_path)
+        await target_page.set_input_files(selector, file_path, timeout=timeout)
 
     # Screenshots
     async def screenshot(self, path: str = None, page: Optional[AsyncPage] = None, full_page: bool = False):
         target_page: AsyncPage = page if page else self.page
         return await target_page.screenshot(path=path, full_page=full_page)
     
-    async def screenshot_element(self, selector: str, path: str):
-        element = await self.page.query_selector(selector)
+    async def screenshot_element(self, selector: str, path: str, page: Optional[AsyncPage] = None):
+        target_page: AsyncPage = page if page else self.page
+        element = await target_page.query_selector(selector)
         await element.screenshot(path=path)
 
     # Cookies
@@ -677,7 +672,7 @@ class PlaywrightAPI:
         """Get cookies from current page. If key is specified, return only cookies matching that key."""
         target_page: AsyncPage = page if page else self.page
         # Lấy URL của trang hiện tại
-        current_url = target_page.url
+        current_url = await target_page.url
 
         # Parse domain từ URL hiện tại
         current_domain = urlparse(current_url).netloc
@@ -702,45 +697,42 @@ class PlaywrightAPI:
         return current_page_cookies
             
     # Advanced Navigation
-    async def wait_for_load_page_done(self, url: str = None, page: Optional[AsyncPage] = None, wait_until: str = "load", timeout: int = None):
+    async def wait_for_load_page_done(self, url: str = None, page: Optional[AsyncPage] = None, wait_until: str = "load", timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
         return await target_page.wait_for_navigation(url=url, wait_until=wait_until, timeout=timeout)
     
-    async def wait_for_request(self, url: str, page: Optional[AsyncPage] = None, timeout: int = None):
+    async def wait_for_request(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
         return await target_page.wait_for_request(url, timeout=timeout)
     
-    async def get_request_header(self, url: str, header_key: str, page: Optional[AsyncPage] = None, timeout: int = None):
+    async def get_request_header(self, url: str, header_key: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Chờ một request có URL chỉ định và lấy giá trị của header chỉ định."""
         target_page: AsyncPage = page if page else self.page
         request = await target_page.wait_for_request(url, timeout=timeout)
-        return request.headers.get(header_key, None)
+        return await request.headers.get(header_key, None)
     
-    async def wait_for_response(self, url: str, page: Optional[AsyncPage] = None, timeout: int = None):
+    async def wait_for_response(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
         return await target_page.wait_for_response(url, timeout=timeout).text()
 
     # Advanced Interaction
-    async def hover(self, selector: str, page: Optional[AsyncPage] = None):
+    async def drag_and_drop(self, source: str, target: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.hover(selector)
+        await target_page.drag_and_drop(source, target, timeout=timeout)
     
-    async def drag_and_drop(self, source: str, target: str, page: Optional[AsyncPage] = None):
-        target_page: AsyncPage = page if page else self.page
-        await target_page.drag_and_drop(source, target)
-    
-    async def drag_and_drop_by_coordinates(self, source_selector: str, x: int, y: int):
+    async def drag_and_drop_by_coordinates(self, source_selector: str, x: int, y: int, page: Optional[AsyncPage] = None):
         """Drag element to specific coordinates"""
-        source = await self.page.query_selector(source_selector)
+        target_page: AsyncPage = page if page else self.page
+        source = await target_page.query_selector(source_selector)
         await source.drag_to(x=x, y=y)
     
-    async def focus(self, selector: str, page: Optional[AsyncPage] = None):
+    async def focus(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.focus(selector)
+        await target_page.focus(selector, timeout=timeout)
     
-    async def tap(self, selector: str, page: Optional[AsyncPage] = None):
+    async def tap(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.tap(selector)
+        await target_page.tap(selector, timeout=timeout)
 
     # Keyboard and Mouse
     async def keyboard_down(self, key: str, page: Optional[AsyncPage] = None):
@@ -867,9 +859,9 @@ class PlaywrightAPI:
         target_page: AsyncPage = page if page else self.page
         return await target_page.wait_for_websocket(url)
     
-    def on_websocket(self, callback: Callable, page: Optional[AsyncPage] = None):
+    async def on_websocket(self, callback: Callable, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
-        target_page.on("websocket", callback)
+        await target_page.on("websocket", callback)
         
     # Form Handling
     async def handle_single_file_upload(self, folder_path: str, file_name: str, page: Optional[AsyncPage] = None):
@@ -889,7 +881,7 @@ class PlaywrightAPI:
         async def file_chooser_handler(file_chooser):
             await file_chooser.set_files(file_path)
             
-        target_page.on("filechooser", file_chooser_handler)
+        await target_page.on("filechooser", file_chooser_handler)
         
     async def handle_multiple_files_upload(self, folder_path: str, file_names: List[str], page: Optional[AsyncPage] = None):
         """
@@ -912,27 +904,7 @@ class PlaywrightAPI:
         async def file_chooser_handler(file_chooser):
             await file_chooser.set_files(file_paths)
             
-        target_page.on("filechooser", file_chooser_handler)
-
-    # Advanced Mobile Emulation
-    async def emulate_mobile_device(self, device_name: str):
-        """
-        Emulate specific mobile device
-        Args:
-            device_name: Name of device to emulate
-        """
-        device = self.playwright.devices[device_name]
-        await self.context.add_init_script(f"""
-            Object.defineProperty(navigator, 'userAgent', {{
-                get: () => '{device["userAgent"]}'
-            }});
-            Object.defineProperty(screen, 'width', {{
-                get: () => {device["viewport"]["width"]}
-            }});
-            Object.defineProperty(screen, 'height', {{
-                get: () => {device["viewport"]["height"]}
-            }});
-        """)
+        await target_page.on("filechooser", file_chooser_handler)
 
     # Resource Optimization
     async def enable_request_compression(self):
@@ -946,49 +918,8 @@ class PlaywrightAPI:
             else:
                 await route.continue_()
         await self.route("**/*", compress_request)
-
-    async def preload_resources(self, urls: List[str]):
-        """
-        Preload specified resources
-        Args:
-            urls: List of URLs to preload
-        """
-        for url in urls:
-            await self.page.evaluate(f"""
-                const link = document.createElement('link');
-                link.rel = 'preload';
-                link.href = '{url}';
-                link.as = 'fetch';
-                document.head.appendChild(link);
-            """)
-
-    # SEO Analysis
-    async def get_meta_data(self) -> Dict:
-        """Extract page metadata for SEO analysis"""
-        return await self.page.evaluate("""
-            () => {
-                const metadata = {};
-                document.querySelectorAll('meta').forEach(meta => {
-                    const name = meta.getAttribute('name') || meta.getAttribute('property');
-                    if (name) metadata[name] = meta.getAttribute('content');
-                });
-                return metadata;
-            }
-        """)
-
-    # Error Recovery
-    async def retry_with_backoff(self, action: Callable, max_retries: int = 3):
-        """Execute action with exponential backoff retry"""
-        for attempt in range(max_retries):
-            try:
-                return await action()
-            except Exception as e:
-                if attempt == max_retries - 1:
-                    raise e
-                await self.page.wait_for_timeout(2 ** attempt * 1000)
-                
-    # Shadow DOM Handling
-    async def get_shadow_element(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None) -> ElementHandle:
+        
+    async def get_shadow_element(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> ElementHandle:
         """
         Lấy phần tử trong Shadow DOM
         Args:
@@ -998,46 +929,90 @@ class PlaywrightAPI:
             ElementHandle của phần tử trong shadow DOM
         """
         target_page: AsyncPage = page if page else self.page
-        host = await target_page.query_selector(host_selector)
-        if not host:
-            raise Exception(f"Host element not found: {host_selector}")
-            
-        shadow_root = await host.evaluate_handle('element => element.shadowRoot')
-        if not shadow_root:
-            raise Exception(f"Shadow root not found for host: {host_selector}")
-            
-        element = await shadow_root.query_selector(shadow_selector)
-        return element
+        
+        # Cách tiếp cận mới: sử dụng cú pháp shadow selector của Playwright
+        # Format: hostSelector >> shadowSelector
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
+        try:
+            # Chờ element xuất hiện với timeout mặc định
+            element = await target_page.wait_for_selector(combined_selector, timeout=timeout)
+            return element
+        except Exception as e:
+            raise Exception(f"Shadow DOM element not found: {combined_selector}. Error: {str(e)}")
 
-    async def click_shadow_element(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None):
+    async def click_shadow_element(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Click vào phần tử trong Shadow DOM"""
-        element = await self.get_shadow_element(host_selector, shadow_selector, page)
-        await element.click()
+        target_page: AsyncPage = page if page else self.page
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
+        try:
+            await target_page.click(combined_selector, timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Failed to click shadow element: {combined_selector}. Error: {str(e)}")
 
-    async def fill_shadow_element(self, host_selector: str, shadow_selector: str, value: str, page: Optional[AsyncPage] = None):
+    async def fill_shadow_element(self, host_selector: str, shadow_selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Điền giá trị vào input trong Shadow DOM"""
-        element = await self.get_shadow_element(host_selector, shadow_selector, page)
-        await element.fill(value)
+        target_page: AsyncPage = page if page else self.page
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
+        try:
+            await target_page.fill(combined_selector, value, timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Failed to fill shadow element: {combined_selector}. Error: {str(e)}")
 
-    async def get_shadow_text(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None) -> str:
+    async def get_shadow_text(self, host_selector: str, shadow_selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> str:
         """Lấy text của phần tử trong Shadow DOM"""
-        element = await self.get_shadow_element(host_selector, shadow_selector, page)
-        return await element.text_content()
+        target_page: AsyncPage = page if page else self.page
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
+        try:
+            return await target_page.text_content(combined_selector, timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Failed to get text from shadow element: {combined_selector}. Error: {str(e)}")
 
     async def wait_for_shadow_element(self, host_selector: str, shadow_selector: str, 
-                                    state: str = "visible", timeout: int = None, page: Optional[AsyncPage] = None):
+                                    state: str = "visible", timeout: int = 5000, page: Optional[AsyncPage] = None):
         """
         Đợi phần tử trong Shadow DOM xuất hiện/ẩn đi
         Args:
+            host_selector: Selector của host element
+            shadow_selector: Selector của element trong shadow DOM
             state: 'visible', 'hidden', 'attached', 'detached'
+            timeout: Thời gian đợi tối đa (ms)
+            page: Optional specific page
         """
         target_page: AsyncPage = page if page else self.page
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
         options = {"state": state}
         if timeout:
             options["timeout"] = timeout
             
-        await target_page.wait_for_selector(f"{host_selector} >>> {shadow_selector}", **options)
+        try:
+            await target_page.wait_for_selector(combined_selector, **options)
+        except Exception as e:
+            raise Exception(f"Timeout waiting for shadow element: {combined_selector} with state '{state}'. Error: {str(e)}")
 
+    async def get_shadow_attribute(self, host_selector: str, shadow_selector: str, attribute: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> str:
+        """
+        Lấy giá trị thuộc tính của phần tử trong Shadow DOM
+        Args:
+            host_selector: Selector của host element
+            shadow_selector: Selector của element trong shadow DOM
+            attribute: Tên thuộc tính cần lấy
+            page: Optional specific page
+        Returns:
+            Giá trị của thuộc tính
+        """
+        target_page: AsyncPage = page if page else self.page
+        combined_selector = f"{host_selector} >> {shadow_selector}"
+        
+        try:
+            return await target_page.get_attribute(combined_selector, attribute, timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Failed to get attribute '{attribute}' from shadow element: {combined_selector}. Error: {str(e)}")
+    
     # Advanced Navigation
     async def wait_for_url_change(self, current_url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """Wait for URL to change from current value"""

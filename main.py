@@ -6,6 +6,7 @@ import platform
 import signal
 import logging
 import time
+import random
 from rich.console import Console
 from rich.live import Live
 from rich.traceback import install
@@ -24,7 +25,7 @@ console = Console()
 config_path = os.path.join(os.getcwd(), "config.json")
 profiles_run_path = os.path.join(os.getcwd(), "profiles_run.txt")
 
-mode = 'Release' # Debug or Release
+mode = 'Debug' # Debug or Release
 
 class Main:
     def __init__(self, max_threads: int, is_run_hide_ui: bool):
@@ -51,9 +52,35 @@ class Main:
 
     # Only edit this function
     async def _run_browser_tasks(self, browser: PlaywrightAPI, profile_name):
-        self.status[profile_name] = ("Opening google...", "yellow")
-        await browser.open_url("https://google.com")
-        await browser.click("example.png")
+        address = '0xd07AC867decF12A5C9dEFFf37B3c759467865c59'
+        self.status[profile_name] = ("Go to monad...", "yellow")
+        await browser.open_url("https://testnet.monad.xyz/")
+        
+        self.status[profile_name] = ("Waiting load done...", "yellow")
+        while True:
+            ok = await browser.wait_for_selector('//button[@role="checkbox"]')
+            if ok:
+                break
+            await browser.sleep(1)
+        
+        self.status[profile_name] = ("Accept modal...", "yellow")    
+        await browser.click('//button[@role="checkbox"]')
+        await browser.click("//button[text()='Continue']")
+        await browser.click("//button[text()='Accept All']")
+        await browser.click("//button[text()='Get Started']")
+        
+        self.status[profile_name] = ("Type address...", "yellow")
+        await browser.fill('//input[@type="text"]', address)
+        
+        self.status[profile_name] = ("Check cloudflare...", "yellow")
+        await browser.click('//div[input[@name="cf-turnstile-response"]]')
+        await browser.keyboard_press('Tab')
+        await browser.keyboard_press('Space')
+        
+        self.status[profile_name] = ("Get testnet MON...", "yellow")
+        await browser.click("//button[text()='Get Testnet MON']", timeout=30000)
+        self.status[profile_name] = ("Waiting get testnet MON...", "yellow")
+        await browser.sleep(random.uniform(20, 30))
         self.status[profile_name] = ("Done!", "bold green")
         
         
