@@ -2,7 +2,8 @@ from playwright.async_api import async_playwright, Page as AsyncPage, ElementHan
 import asyncio
 import random
 import os
-import logging
+import time
+import math
 from urllib.parse import urlparse
 from typing import Optional, Dict, Any, List, Union, Literal, Callable
 
@@ -50,7 +51,6 @@ class PlaywrightAPI:
             return self.page
             
         except Exception as e:
-            logging.error(f"Failed to connect to browser: {e}")
             await self.quit_all()
             raise
     
@@ -86,6 +86,7 @@ class PlaywrightAPI:
         
     async def open_url(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 40000, wait_until: Literal['commit', 'domcontentloaded', 'load', 'networkidle'] = "load"):
         target_page: AsyncPage = page if page else self.page
+        self.add_browser_fingerprint_evasions()
         await target_page.goto(url, wait_until=wait_until, timeout=timeout)
         
     async def reload(self, page: Optional[AsyncPage] = None):
@@ -328,7 +329,7 @@ class PlaywrightAPI:
             await self.sleep(delay)
             
         except Exception as e:
-            print(f"Không tìm thấy element {selector} để touch. Error: {e}")
+            raise Exception(f"Không tìm thấy element {selector} để touch. Error: {e}")
         
     async def type(self, selector: str, text: str, page: Optional[AsyncPage] = None, human_like: bool = True, delay: float = 0.3, timeout: int = 5000):
         """
@@ -1030,3 +1031,1313 @@ class PlaywrightAPI:
             f'document.querySelector("{selector}").textContent.includes("{text}")',
             timeout=timeout
         )
+             
+    async def create_stealth_context(self):
+        """Tạo browser context với các thiết lập tránh phát hiện bot"""
+        # Đóng context hiện tại nếu có
+        if self.context:
+            await self.context.close()
+        
+        # Tạo context mới với các thiết lập tránh phát hiện
+        self.context = await self.browser.new_context(
+            viewport={'width': 1920, 'height': 1080},
+            device_scale_factor=2.0,
+            has_touch=True,
+            locale='en-US',
+            color_scheme='light',
+            reduced_motion='no-preference',
+            forced_colors='none'
+        )
+        
+        # Tạo page mới
+        self.page = await self.context.new_page()
+        return self.page   
+        
+    async def add_browser_fingerprint_evasions(self, level: str = "high"):
+        """
+        Thêm các script để ngụy trang fingerprint trình duyệt
+        
+        Args:
+            level: Mức độ ngụy trang ("basic", "standard", "high", "extreme")
+        """
+        # Script cơ bản - chỉ vô hiệu hóa webdriver
+        basic_script = """
+        () => {
+            // Ghi đè navigator.webdriver
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false
+            });
+        }
+        """
+        
+        # Script tiêu chuẩn - thêm một số thuộc tính phổ biến
+        standard_script = """
+        () => {
+            // Cơ bản + vô hiệu hóa các thuộc tính tiêu chuẩn
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false
+            });
+            
+            // Thêm plugins giả
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    const plugins = [
+                        { name: 'PDF Viewer', filename: 'internal-pdf-viewer' },
+                        { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer' },
+                        { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer' },
+                        { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer' },
+                        { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer' }
+                    ];
+                    plugins.__proto__ = PluginArray.prototype;
+                    return plugins;
+                }
+            });
+            
+            // Thêm ngôn ngữ
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['en-US', 'en']
+            });
+            
+            // Ghi đè permissions.query
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) => (
+                parameters.name === 'notifications' ?
+                    Promise.resolve({ state: Notification.permission }) :
+                    originalQuery(parameters)
+            );
+        }
+        """
+        
+        # Script cao cấp - thêm các kỹ thuật chống fingerprinting
+        high_script = """
+        () => {
+            // --- Basic Evasions ---
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => false
+            });
+            
+            // --- Plugin & Browser Features ---
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => {
+                    const plugins = [
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'PDF Viewer',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/x-shockwave-flash', suffixes: 'swf', description: 'Shockwave Flash'},
+                            name: 'Shockwave Flash',
+                            description: 'Shockwave Flash 32.0 r0',
+                            filename: 'pepflashplayer.dll'
+                        }
+                    ];
+                    plugins.__proto__ = PluginArray.prototype;
+                    return plugins;
+                }
+            });
+            
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['en-US', 'en']
+            });
+            
+            // --- Canvas & WebGL Fingerprinting ---
+            // Canvas fingerprinting
+            const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+            HTMLCanvasElement.prototype.toDataURL = function(type) {
+                if (type === 'image/png' && this.width === 16 && this.height === 16) {
+                    // Thêm nhiễu nhỏ vào kết quả canvas fingerprinting
+                    const data = originalToDataURL.call(this, type);
+                    return data.substring(0, data.length - 8) + 
+                        String.fromCharCode(
+                            Math.floor(Math.random() * 16).toString(16) +
+                            Math.floor(Math.random() * 16).toString(16) +
+                            Math.floor(Math.random() * 16).toString(16) +
+                            Math.floor(Math.random() * 16).toString(16)
+                        );
+                }
+                return originalToDataURL.call(this, type);
+            };
+            
+            // WebGL fingerprinting
+            const getParameter = WebGLRenderingContext.prototype.getParameter;
+            WebGLRenderingContext.prototype.getParameter = function(parameter) {
+                // UNMASKED_VENDOR_WEBGL or UNMASKED_RENDERER_WEBGL
+                if (parameter === 37445) {
+                    return 'Intel Inc.';
+                } else if (parameter === 37446) {
+                    return 'Intel Iris Pro OpenGL Engine';
+                }
+                return getParameter.call(this, parameter);
+            };
+            
+            // --- Media Devices ---
+            if (window.navigator.mediaDevices && window.navigator.mediaDevices.enumerateDevices) {
+                const originalEnumerateDevices = window.navigator.mediaDevices.enumerateDevices;
+                window.navigator.mediaDevices.enumerateDevices = async () => {
+                    const devices = await originalEnumerateDevices.call(window.navigator.mediaDevices);
+                    if (!devices || devices.length === 0) {
+                        return [
+                            {
+                                deviceId: 'default',
+                                kind: 'audioinput',
+                                label: 'Default Audio Device',
+                                groupId: 'default'
+                            },
+                            {
+                                deviceId: 'default',
+                                kind: 'videoinput',
+                                label: 'Default Video Device',
+                                groupId: 'default'
+                            }
+                        ];
+                    }
+                    return devices;
+                };
+            }
+            
+            // --- Permission Query ---
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) => (
+                parameters.name === 'notifications' ?
+                    Promise.resolve({ state: Notification.permission }) :
+                    originalQuery(parameters)
+            );
+            
+            // --- User Agent Data ---
+            if (navigator.userAgentData) {
+                Object.defineProperty(navigator, 'userAgentData', {
+                    get: () => ({
+                        brands: [
+                            {brand: 'Chromium', version: '112'},
+                            {brand: 'Google Chrome', version: '112'},
+                            {brand: 'Not:A-Brand', version: '99'}
+                        ],
+                        mobile: false,
+                        platform: 'macOS'
+                    })
+                });
+            }
+        }
+        """
+        
+        # Script cực cao - ngụy trang hoàn toàn + chống phân tích hành vi
+        extreme_script = """
+        () => {
+            // Bao gồm tất cả từ high_script
+            
+            // --- Additional Protections ---
+            
+            // Chống phát hiện Automation framework
+            window.navigator.chrome = { runtime: {} };
+            window.chrome = { runtime: {} };
+            
+            // Thêm thuộc tính spoof để giấu bot
+            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+            Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
+            Object.defineProperty(navigator, 'maxTouchPoints', {get: () => 5});
+            
+            // Bot-detection counter measures
+            Object.defineProperty(navigator, 'connection', {
+                get: () => ({
+                    effectiveType: '4g',
+                    rtt: 50,
+                    downlink: 10.0,
+                    saveData: false
+                })
+            });
+            
+            // Thêm thuộc tính window.chrome cần thiết
+            window.chrome = {
+                app: {
+                    InstallState: {
+                        DISABLED: 'disabled',
+                        INSTALLED: 'installed',
+                        NOT_INSTALLED: 'not_installed'
+                    },
+                    RunningState: {
+                        CANNOT_RUN: 'cannot_run',
+                        READY_TO_RUN: 'ready_to_run',
+                        RUNNING: 'running'
+                    },
+                    getDetails: function() {},
+                    getIsInstalled: function() {},
+                    installState: function() { 
+                        return window.chrome.app.InstallState.INSTALLED;
+                    },
+                    isInstalled: false,
+                    runningState: function() {
+                        return window.chrome.app.RunningState.READY_TO_RUN;
+                    }
+                },
+                runtime: {
+                    OnInstalledReason: {
+                        CHROME_UPDATE: 'chrome_update',
+                        INSTALL: 'install',
+                        SHARED_MODULE_UPDATE: 'shared_module_update',
+                        UPDATE: 'update'
+                    },
+                    OnRestartRequiredReason: {
+                        APP_UPDATE: 'app_update',
+                        OS_UPDATE: 'os_update',
+                        PERIODIC: 'periodic'
+                    },
+                    PlatformArch: {
+                        ARM: 'arm',
+                        ARM64: 'arm64',
+                        MIPS: 'mips',
+                        MIPS64: 'mips64',
+                        X86_32: 'x86-32',
+                        X86_64: 'x86-64'
+                    },
+                    PlatformNaclArch: {
+                        ARM: 'arm',
+                        MIPS: 'mips',
+                        MIPS64: 'mips64',
+                        X86_32: 'x86-32',
+                        X86_64: 'x86-64'
+                    },
+                    PlatformOs: {
+                        ANDROID: 'android',
+                        CROS: 'cros',
+                        LINUX: 'linux',
+                        MAC: 'mac',
+                        OPENBSD: 'openbsd',
+                        WIN: 'win'
+                    },
+                    RequestUpdateCheckStatus: {
+                        NO_UPDATE: 'no_update',
+                        THROTTLED: 'throttled',
+                        UPDATE_AVAILABLE: 'update_available'
+                    }
+                }
+            };
+            
+            // Chống phát hiện timing attack
+            const originalPerformanceNow = window.performance.now;
+            window.performance.now = function() {
+                const result = originalPerformanceNow.call(window.performance);
+                // Thêm nhiễu để tránh timing attack
+                return result + (Math.random() * 0.01);
+            };
+            
+            // Chống theo dõi chuyển động chuột quá chính xác
+            const originalMouseMove = MouseEvent.prototype.movementX;
+            Object.defineProperty(MouseEvent.prototype, 'movementX', {
+                get: function() {
+                    const value = originalMouseMove ? originalMouseMove.call(this) : 0;
+                    return value + (Math.random() > 0.9 ? Math.random() * 2 - 1 : 0);
+                }
+            });
+            
+            // Chống phát hiện qua AudioContext
+            if (window.AudioContext) {
+                const originalGetChannelData = AudioBuffer.prototype.getChannelData;
+                AudioBuffer.prototype.getChannelData = function() {
+                    const results = originalGetChannelData.apply(this, arguments);
+                    // Chỉ sửa 0.1% mẫu âm thanh để không ảnh hưởng đến chất lượng
+                    if (Math.random() < 0.0001) {
+                        results[Math.floor(Math.random() * results.length)] += Math.random() * 0.0001;
+                    }
+                    return results;
+                }
+            }
+        }
+        """
+        
+        # Chọn script phù hợp dựa trên level
+        script_to_use = basic_script
+        if level == "standard":
+            script_to_use = standard_script
+        elif level == "high":
+            script_to_use = high_script
+        elif level == "extreme":
+            script_to_use = extreme_script
+        
+        # Thực thi script cho tất cả các trang mới
+        await self.context.add_init_script(script_to_use) 
+        
+    async def bypass_vercel_security_checkpoint(self, url: str, page: Optional[AsyncPage] = None, 
+                                         max_attempts: int = 3, timeout: int = 60000):
+        """
+        Cố gắng vượt qua điểm kiểm tra bảo mật của Vercel
+        
+        Args:
+            url: URL cần truy cập
+            page: Trang để sử dụng, mặc định là self.page
+            max_attempts: Số lần thử tối đa
+            timeout: Thời gian chờ tối đa (ms)
+        """
+        target_page = page if page else self.page
+        
+        for attempt in range(max_attempts):
+            try:
+                # Truy cập URL
+                await target_page.goto(url, wait_until='networkidle', timeout=timeout)
+                
+                # Kiểm tra xem có điểm kiểm tra bảo mật không
+                if await self.element_exists("text=Security Check", page=target_page, timeout=5000) or \
+                await self.element_exists("text=Vercel Security", page=target_page, timeout=5000) or \
+                await self.element_exists("[data-testid='security-checkpoint']", page=target_page, timeout=5000):
+                                        
+                    # 1. Thực hiện các chuyển động chuột ngẫu nhiên
+                    await self.perform_human_like_mouse_movements(target_page)
+                    
+                    # 2. Tìm và thao tác với checkbox (nếu có)
+                    if await self.element_exists("[type='checkbox']", page=target_page, timeout=5000):
+                        checkbox = await target_page.query_selector("[type='checkbox']")
+                        if checkbox:
+                            # Mô phỏng di chuyển chuột đến checkbox một cách tự nhiên
+                            box = await checkbox.bounding_box()
+                            if box:
+                                # Di chuyển đến vị trí gần checkbox trước
+                                start_x = box['x'] + box['width'] * random.uniform(1.5, 2.5)
+                                start_y = box['y'] + box['height'] * random.uniform(1.5, 2.5)
+                                await target_page.mouse.move(start_x, start_y)
+                                
+                                # Di chuyển đến checkbox với đường cong tự nhiên
+                                steps = 10
+                                for i in range(1, steps + 1):
+                                    progress = i / steps
+                                    # Thêm đường cong vào quỹ đạo di chuyển
+                                    curve_x = math.sin(progress * math.pi) * 10
+                                    curve_y = math.sin(progress * math.pi) * 5
+                                    
+                                    target_x = start_x - (start_x - (box['x'] + box['width'] / 2)) * progress + curve_x
+                                    target_y = start_y - (start_y - (box['y'] + box['height'] / 2)) * progress + curve_y
+                                    
+                                    await target_page.mouse.move(target_x, target_y)
+                                    await asyncio.sleep(random.uniform(0.01, 0.03))
+                                
+                                # Click vào checkbox
+                                await target_page.mouse.click(
+                                    box['x'] + box['width'] / 2, 
+                                    box['y'] + box['height'] / 2
+                                )
+                    
+                    # 3. Tìm và nhấn nút "Verify" hoặc tương tự
+                    for button_selector in [
+                        "text=Verify", 
+                        "text=Continue", 
+                        "text=I'm not a robot",
+                        "[type='submit']",
+                        "button:visible"
+                    ]:
+                        if await self.element_exists(button_selector, page=target_page, timeout=2000):
+                            await self.click(button_selector, page=target_page)
+                            break
+                    
+                    # 4. Đợi quá trình xác minh hoàn tất
+                    await asyncio.sleep(3)  # Đợi xử lý
+                    
+                    # 5. Kiểm tra xem đã vượt qua chưa
+                    await target_page.wait_for_load_state('networkidle', timeout=timeout)
+                    
+                    # Nếu vẫn còn điểm kiểm tra, thử lại
+                    if not await self.element_exists("text=Security Check", page=target_page, timeout=3000) and \
+                    not await self.element_exists("text=Vercel Security", page=target_page, timeout=3000) and \
+                    not await self.element_exists("[data-testid='security-checkpoint']", page=target_page, timeout=3000):
+                        return True
+                else:
+                    # Không có điểm kiểm tra bảo mật
+                    return True
+                    
+            except Exception as e:
+                pass
+            
+            # Chờ một lúc trước khi thử lại
+            await asyncio.sleep(2)
+        
+        return False
+   
+    async def perform_human_like_mouse_movements(self, page: Optional[AsyncPage] = None):
+        """Thực hiện các chuyển động chuột giống người dùng thật"""
+        # Lấy kích thước viewport
+        target_page: AsyncPage = page if page else self.page
+        viewport = await target_page.evaluate('''
+            () => {
+                return {
+                    width: window.innerWidth,
+                    height: window.innerHeight
+                }
+            }
+        ''')
+        width, height = viewport['width'], viewport['height']
+        
+        # Số điểm để tạo đường đi
+        num_points = random.randint(5, 10)
+        
+        # Tạo các điểm ngẫu nhiên
+        points = []
+        for _ in range(num_points):
+            points.append({
+                'x': random.randint(50, width - 50),
+                'y': random.randint(50, height - 50)
+            })
+        
+        # Vị trí hiện tại
+        current_x, current_y = width / 2, height / 2
+        
+        # Di chuyển qua các điểm với tốc độ biến đổi
+        for point in points:
+            # Tính khoảng cách
+            distance = math.sqrt((point['x'] - current_x) ** 2 + (point['y'] - current_y) ** 2)
+            
+            # Số bước di chuyển dựa trên khoảng cách
+            steps = max(10, min(30, int(distance / 10)))
+            
+            for i in range(1, steps + 1):
+                # Sử dụng hàm easeInOutQuad để tạo chuyển động mượt mà
+                progress = i / steps
+                
+                # Hàm để tạo chuyển động mượt mà
+                def _ease_in_out_quad(t):
+                    return 2 * t * t if t < 0.5 else 1 - pow(-2 * t + 2, 2) / 2
+                eased_progress = _ease_in_out_quad(progress)
+                
+                # Thêm một chút ngẫu nhiên để trông tự nhiên hơn
+                wobble_x = random.uniform(-2, 2) if i > 1 and i < steps else 0
+                wobble_y = random.uniform(-2, 2) if i > 1 and i < steps else 0
+                
+                next_x = current_x + (point['x'] - current_x) * eased_progress + wobble_x
+                next_y = current_y + (point['y'] - current_y) * eased_progress + wobble_y
+                
+                # Di chuyển chuột
+                await target_page.mouse.move(next_x, next_y)
+                
+                # Độ trễ ngẫu nhiên giữa các bước di chuyển
+                await asyncio.sleep(random.uniform(0.005, 0.015))
+            
+            current_x, current_y = point['x'], point['y']
+            
+            # Đôi khi dừng lại một chút ở một số điểm
+            if random.random() < 0.3:
+                await asyncio.sleep(random.uniform(0.1, 0.5))
+    
+    async def auto_click_recapcha(self):
+        """
+        Tự động click vào nút "I'm not a robot" của Google reCAPTCHA
+        """
+        # Đóng context hiện tại nếu có
+        if self.context:
+         await self.context.close()
+    
+        # 3. Tạo browser context với extension đã cài đặt
+        self.context = await self.browser.new_context(
+            viewport={'width': 1920, 'height': 1080},
+            device_scale_factor=2.0,
+            has_touch=True,
+            locale='en-US',
+            color_scheme='light',
+            reduced_motion='no-preference',
+            forced_colors='none',
+            # Thêm các extensions cho giải captcha
+            # extensions=['/path/to/extension']
+        )
+        await self.context.add_init_script("""
+        () => {
+            // Giám sát reCAPTCHA hoặc hCaptcha
+            setInterval(() => {
+                try {
+                    // Tự động click vào checkbox (reCAPTCHA)
+                    const recaptchaCheckbox = document.querySelector('.recaptcha-checkbox-border');
+                    if (recaptchaCheckbox && !recaptchaCheckbox.closest('.recaptcha-checkbox-checked')) {
+                        console.log('Attempting to solve reCAPTCHA');
+                        recaptchaCheckbox.click();
+                    }
+                    
+                    // Tự động click vào checkbox (hCaptcha)
+                    const hcaptchaCheckbox = document.querySelector('.h-captcha iframe, #h-captcha iframe');
+                    if (hcaptchaCheckbox) {
+                        console.log('Detected hCaptcha');
+                        // Nhấp vào khung hCaptcha
+                    }
+                    
+                } catch(e) {
+                    console.log('Captcha monitoring error:', e);
+                }
+            }, 2000);
+        }
+        """)
+        
+    async def bypass_perimeterx(self, url: str):
+        """
+        PerimeterX (HUMAN Security)
+        Hệ thống bảo mật cao cấp sử dụng AI để phát hiện bot.
+
+        Đặc điểm nhận biết:
+        JavaScript "_px.js" hoặc "_pxhc.js" trong code
+        Headers như "x-px-authorization"
+        Truy vấn API đến captcha.px-cdn.net
+        """
+        
+        def _generate_random_pxhd():
+            """Tạo cookie _pxhd giả"""
+            return ''.join(random.choice('0123456789abcdef') for _ in range(64))
+        
+        # 1. Chuẩn bị context với fingerprint ngụy trang
+        await self.create_stealth_context()
+    
+        # 2. Thêm cookie giả để tránh kiểm tra ban đầu
+        await self.context.add_cookies([{
+            'name': '_pxhd',  # Cookie PerimeterX sử dụng để theo dõi session
+            'value': _generate_random_pxhd(),
+            'domain': urlparse(url).netloc,
+            'path': '/'
+        }])
+    
+        # 3. Chặn các script theo dõi của PerimeterX
+        await self.page.route('**/*px*.js', lambda route: route.abort())
+        await self.page.route('**/*px*.gif', lambda route: route.abort())
+        
+        # 4. Thêm script để vô hiệu hóa các cơ chế phát hiện bot
+        await self.context.add_init_script("""
+        () => {
+            // Vô hiệu hóa cơ chế phát hiện canvas fingerprinting của PerimeterX
+            const originalGetContext = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function() {
+                const context = originalGetContext.apply(this, arguments);
+                if (context && arguments[0] === '2d') {
+                    const originalToDataURL = context.canvas.toDataURL;
+                    context.canvas.toDataURL = function() {
+                        return originalToDataURL.apply(this, arguments) + Math.random();
+                    }
+                }
+                return context;
+            };
+            
+            // Vô hiệu hóa API phát hiện bot
+            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+            Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
+            Object.defineProperty(navigator, 'maxTouchPoints', {get: () => 5});
+        }
+        """)
+        
+        # 5. Truy cập URL với hành vi người dùng thật
+        await self.page.goto(url, wait_until='networkidle')
+        
+        # 6. Thực hiện các chuyển động chuột ngẫu nhiên
+        await self.perform_human_like_mouse_movements(self.page)
+        
+        # 7. Kiểm tra xem có đang bị chặn không
+        if await self.element_exists('text=/Access Denied|Security Challenge|Please wait/i', timeout=3000):
+            return False
+        
+        return True
+    
+    async def bypass_cloudflare(self, url: str, page: Optional[AsyncPage] = None, max_wait: int = 60):
+        """Bypass Cloudflare protection"""
+        target_page = page if page else self.page
+        
+        # 1. Thiết lập stealth mode
+        await self.create_stealth_context()
+        
+        # 2. Đặt headers đặc biệt
+        await target_page.set_extra_http_headers({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1"
+        })
+        
+        # 3. Cố gắng truy cập
+        await target_page.goto(url, wait_until="domcontentloaded")
+        
+        # 4. Đợi Cloudflare challenge
+        start_time = time.time()
+        while time.time() - start_time < max_wait:
+            # Kiểm tra các dấu hiệu của Cloudflare
+            if await self.element_exists("#cf-challenge-running", page=target_page, timeout=1000):
+                # Thực hiện các chuyển động chuột random để tăng độ chân thực
+                await self.perform_human_like_mouse_movements(target_page)
+                await asyncio.sleep(2)
+                continue
+            
+            # Kiểm tra xem đã vượt qua chưa
+            if await self.element_exists("body", page=target_page, timeout=1000) and not await self.element_exists(".cf-browser-verification", page=target_page, timeout=1000):
+                return True
+                
+            await asyncio.sleep(1)
+        
+        return False
+    
+    async def bypass_akamai(self, url: str, page: Optional[AsyncPage] = None):
+        """
+        Bypass Akamai Bot Manager
+        Sử dụng kết hợp nhiều kỹ thuật phân tích hành vi và fingerprint.
+
+        Đặc điểm nhận biết:
+        Script "_abck" trong cookies
+        JavaScript "sensor_data" được gửi trong requests
+        Challenge tương tự Cloudflare
+        """
+        target_page = page if page else self.page
+        
+        # 1. Chuẩn bị context với fingerprint ngụy trang
+        await self.create_stealth_context()
+        
+        # 2. Thêm script đặc biệt để vô hiệu hóa Akamai
+        await self.context.add_init_script("""
+        () => {
+            // Giả mạo sensor data
+            const originalXHR = window.XMLHttpRequest;
+            window.XMLHttpRequest = function() {
+                const xhr = new originalXHR();
+                const originalSend = xhr.send;
+                xhr.send = function() {
+                    // Nếu request chứa sensor_data
+                    if (arguments[0] && typeof arguments[0] === 'string' && arguments[0].indexOf('sensor_data') > -1) {
+                        console.log('Detected Akamai sensor data');
+                        
+                        // Thay thế sensor_data bằng dữ liệu giả
+                        try {
+                            let data = JSON.parse(arguments[0]);
+                            if (data.sensor_data) {
+                                data.sensor_data = data.sensor_data.replace(/[a-zA-Z0-9]{20,}/g, 
+                                    Array(32).fill(0).map(() => Math.random().toString(36).charAt(2)).join('')
+                                );
+                                arguments[0] = JSON.stringify(data);
+                            }
+                        } catch(e) {}
+                    }
+                    return originalSend.apply(this, arguments);
+                };
+                return xhr;
+            };
+            
+            // Giả mạo mouse movement data
+            let lastEvent = null;
+            const originalAddEventListener = EventTarget.prototype.addEventListener;
+            EventTarget.prototype.addEventListener = function(type, listener, options) {
+                if (type === 'mousemove' || type === 'touchmove' || type === 'click') {
+                    const wrapped = function(e) {
+                        // Đảm bảo không có các mẫu chuyển động bot-like
+                        if (!lastEvent || 
+                            Date.now() - lastEvent.timeStamp > 10 + Math.random() * 20) {
+                            lastEvent = e;
+                            return listener.apply(this, arguments);
+                        }
+                    };
+                    return originalAddEventListener.call(this, type, wrapped, options);
+                } else {
+                    return originalAddEventListener.call(this, type, listener, options);
+                }
+            };
+        }
+        """)
+        
+        # 3. Truy cập URL
+        await target_page.goto(url, wait_until='networkidle')
+        
+        # 4. Thực hiện hành vi tự nhiên
+        await self.perform_human_like_mouse_movements(target_page)
+        
+        # 5. Kiểm tra cookie _abck để xác định xem đã vượt qua Akamai chưa
+        abck_cookie = await self.context.cookies()
+        abck_cookie = next((c for c in abck_cookie if c['name'] == '_abck'), None)
+        
+        if abck_cookie and not abck_cookie['value'].endswith('~-1~-1'):
+            return True
+        else:
+            return False
+    
+    async def bypass_datadome(self, url: str, page: Optional[AsyncPage] = None):
+        """
+        DataDome
+        Một trong những hệ thống phát hiện bot mới và hiệu quả nhất.
+
+        Đặc điểm nhận biết:
+        Cookie "datadome"
+        Tham số URL "__cf_chl_tk"
+        Yêu cầu xác minh "Block Page"
+        """
+        
+        target_page = page if page else self.page
+        
+        # 1. Chuẩn bị context với fingerprint ngụy trang
+        await self.create_stealth_context()
+    
+        # 2. Thiết lập WebGL và canvas fingerprinting giả
+        await self.context.add_init_script("""
+        () => {
+            // Canvas fingerprinting
+            const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+            CanvasRenderingContext2D.prototype.getImageData = function(x, y, width, height) {
+                const imageData = originalGetImageData.call(this, x, y, width, height);
+                
+                // Chỉ thay đổi 1-2 pixel để không bị phát hiện
+                for(let i=0; i<3; i++) {
+                    const offset = Math.floor(Math.random() * imageData.data.length/4) * 4;
+                    imageData.data[offset] = (imageData.data[offset] + Math.floor(Math.random() * 10)) % 256;
+                }
+                
+                return imageData;
+            };
+            
+            // WebGL fingerprinting 
+            const getParameterProxied = WebGLRenderingContext.prototype.getParameter;
+            WebGLRenderingContext.prototype.getParameter = function(parameter) {
+                // Giả mạo dữ liệu GPU
+                const WebGLVendorMock = 'Google Inc. (Intel)';
+                const WebGLRendererMock = 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)';
+                
+                if (parameter === 37445) { // UNMASKED_VENDOR_WEBGL
+                    return WebGLVendorMock;
+                }
+                if (parameter === 37446) { // UNMASKED_RENDERER_WEBGL
+                    return WebGLRendererMock;
+                }
+                
+                return getParameterProxied.apply(this, arguments);
+            };
+            
+            // Thêm độ trễ ngẫu nhiên vào các function evaluation để tránh phát hiện timing
+            const original = Function.prototype.toString;
+            Function.prototype.toString = function() {
+                const start = performance.now();
+                const result = original.apply(this, arguments);
+                const elapsed = performance.now() - start;
+                const expectedTime = 0.5 + Math.random() * 1; // 0.5-1.5ms
+                
+                if(elapsed < expectedTime) {
+                    const diff = expectedTime - elapsed;
+                    const now = performance.now();
+                    while(performance.now() - now < diff) {
+                        // Busy wait to add delay
+                    }
+                }
+                
+                return result;
+            };
+        }
+        """)
+        
+        # 3. Chặn DataDome tracking scripts
+        await target_page.route('**/datadome/*.js', lambda route: route.abort())
+        
+        def _generate_datadome_cookie():
+            """Tạo cookie DataDome giả"""
+            # Format cookie giả dựa trên cách DataDome lưu trữ thông tin
+            return f"{random.randint(1, 9)}|{int(time.time())}|" + ''.join(random.choice('0123456789abcdef') for _ in range(24))
+        
+        # 4. Đặt cookies trước để làm giả session đã được xác thực
+        await self.context.add_cookies([{
+            'name': 'datadome',
+            'value': _generate_datadome_cookie(),
+            'domain': urlparse(url).netloc,
+            'path': '/'
+        }])
+        
+        # 5. Truy cập với headers và hành vi tự nhiên
+        await target_page.set_extra_http_headers({
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'DNT': '1',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1'
+        })
+
+        # 7. Truy cập URL
+        await target_page.goto(url)
+        
+        # 8. Xử lý block page nếu có
+        if await self.element_exists('iframe[src*="datadome"]', timeout=5000):
+            
+            # Chuyển đến iframe
+            iframe = await target_page.frame_locator('iframe[src*="datadome"]').first
+            if iframe:
+                # Tìm và giải captcha nếu có
+                if await iframe.locator('#captcha-form').count() > 0:
+                    # Xử lý captcha (phần này thường cần service bên ngoài như 2captcha)
+                    pass
+                    
+        # Kiểm tra xem đã vượt qua chưa
+        datadome_blocks = await target_page.content()
+        if 'blocked' in datadome_blocks.lower() and 'datadome' in datadome_blocks.lower():
+            return False
+        
+        return True
+        
+    async def bypass_imperva(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 60000):
+        """
+        Bypass Imperva/Incapsula bot protection
+        
+        Đặc điểm nhận biết:
+        - Cookie "incap_ses_", "visid_incap_"
+        - Meta tags chứa "Incapsula"
+        - Redirects với URL chứa "/_Incapsula_"
+        """
+        target_page = page if page else self.page
+        
+        # Thiết lập headers đặc biệt
+        await target_page.set_extra_http_headers({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "DNT": "1",  # Do Not Track
+            "Connection": "keep-alive"
+        })
+        
+        # Truy cập URL
+        try:
+            await target_page.goto(url, timeout=timeout)
+            
+            # Kiểm tra xem có đang ở trang challenge không
+            if await self.element_exists("div[class*='PerimeterX'] iframe", timeout=3000) or \
+            await self.element_exists("iframe[src*='incap']", timeout=3000):
+                
+                # Đợi challenge hoàn thành
+                await target_page.wait_for_selector("div[class*='PerimeterX'] iframe", state="hidden", timeout=45000)
+                
+                # Nếu đã vượt qua challenge, đợi trang load xong
+                await target_page.wait_for_load_state("networkidle")
+                
+            return True
+        except Exception as e:
+            return False   
+        
+    async def bypass_shieldsquare(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
+        """
+        Bypass ShieldSquare (Radware Bot Manager) protection
+        
+        Đặc điểm nhận biết:
+        - Cookies có prefix "__ss" hoặc "_ss"
+        - JavaScript files chứa "ss-captcha" hoặc "shieldsquare"
+        """
+        target_page = page if page else self.page
+        
+        # Chặn một số scripts tracking
+        await target_page.route("**/*shield*", lambda route: route.continue_())
+        await target_page.route("**/*ss-*", lambda route: route.continue_())
+        
+        # Thêm một số dữ liệu giả để qua được các kiểm tra
+        await self.context.add_init_script("""
+        () => {
+            // Thêm thuộc tính giả cho mouse events
+            const originalMouseMove = MouseEvent.prototype.movementX;
+            Object.defineProperty(MouseEvent.prototype, 'movementX', {
+                get: function() {
+                    return Math.floor(Math.random() * 3) - 1;
+                }
+            });
+            
+            Object.defineProperty(MouseEvent.prototype, 'movementY', {
+                get: function() {
+                    return Math.floor(Math.random() * 3) - 1;
+                }
+            });
+            
+            // Giả lập hành vi người dùng
+            let lastMove = Date.now();
+            document.addEventListener('mousemove', function() {
+                lastMove = Date.now();
+            });
+            
+            // Thêm dummy cookies
+            document.cookie = "_ss_pp=1; path=/";
+            document.cookie = "_ss_uid=" + Math.random().toString(36).substring(2) + Date.now() + "; path=/";
+        }
+        """)
+        
+        if await self.element_exists("[id*='ss-captcha']", timeout=5000):
+            pass
+        return True    
+        
+    async def bypass_threatmetrix(self, url: str, page: Optional[AsyncPage] = None):
+        """
+        Bypass ThreatMetrix (LexisNexis) protection
+        
+        Đặc điểm nhận biết:
+        - JavaScript với prefix "tmx_" hoặc chứa "threatmetrix"
+        - Cookies với tên "tmst", "tmSessionId"
+        """
+        target_page = page if page else self.page
+        
+        # Chặn các script ThreatMetrix để tránh detection
+        await target_page.route("**/*tmx*", lambda route: route.abort())
+        await target_page.route("**/*threatmetrix*", lambda route: route.abort())
+        
+        # Thêm một số cookie giả
+        await self.context.add_cookies([{
+            'name': 'tmSessionId',
+            'value': ''.join(random.choice('0123456789abcdef') for _ in range(32)),
+            'domain': urlparse(url).netloc,
+            'path': '/'
+        }])
+        
+        # Thêm script để vô hiệu hóa ThreatMetrix
+        await self.context.add_init_script("""
+        () => {
+            // Vô hiệu hóa detection
+            window.tmx_profiling_started = true;
+            window.tmx = {
+                collect_analytics_data: () => {},
+                io_bb: () => {},
+                detect_browser_features: () => ({}),
+                fp: () => ({})
+            };
+        }
+        """)
+        
+        await target_page.goto(url)
+        return True    
+        
+    async def bypass_arkose_labs(self, url: str, page: Optional[AsyncPage] = None):
+        """
+        Xử lý Arkose Labs (FunCaptcha)
+        
+        Đặc điểm nhận biết:
+        - Iframe với URL chứa "arkoselabs" hoặc "funcaptcha"
+        - Script với "arkoselabs" hoặc "api.funcaptcha.com"
+        """
+        target_page = page if page else self.page
+        
+        await target_page.goto(url)
+        
+        # Kiểm tra xem có FunCaptcha không
+        if await self.element_exists("iframe[src*='arkoselabs']", timeout=5000) or \
+        await self.element_exists("iframe[src*='funcaptcha']", timeout=5000):            
+            # Ở đây ta cần một dịch vụ giải captcha bên ngoài như 2captcha
+            # Ví dụ: https://2captcha.com/funcaptcha-api
+            
+            # Lý tưởng nhất là sử dụng dịch vụ giải captcha bởi FunCaptcha khá phức tạp
+            # và liên tục thay đổi
+            
+            # Sau khi giải captcha, cần đợi trang load hoàn tất
+            await target_page.wait_for_load_state("networkidle")
+        
+        return True    
+        
+    async def bypass_botd(self, url: str, page: Optional[AsyncPage] = None):
+        """
+        Bypass BotD/FingerprintJS protection
+        
+        Đặc điểm nhận biết:
+        - Script với "fingerprintjs" hoặc "botd"
+        - API calls đến "api.fpjs.io"
+        """
+        target_page = page if page else self.page
+        
+        # Chặn FingerprintJS và BotD scripts
+        await target_page.route("**/*fingerprintjs*", lambda route: route.abort())
+        await target_page.route("**/*botd*", lambda route: route.abort())
+        await target_page.route("**/*fpjs*", lambda route: route.abort())
+        
+        # Thêm script vô hiệu hóa FingerprintJS
+        await self.context.add_init_script("""
+        () => {
+            // Overwrite FingerprintJS
+            window.FingerprintJS = {
+                load: () => ({
+                    get: () => Promise.resolve({
+                        visitorId: ''.concat(Math.random().toString(36).substring(2), Date.now()),
+                        confidence: { score: 0.95 }
+                    })
+                })
+            };
+            
+            // Overwrite BotD
+            window.BotD = {
+                load: () => ({
+                    detect: () => Promise.resolve({ bot: false })
+                })
+            };
+        }
+        """)
+        
+        await target_page.goto(url)
+        return True    
+        
+    async def bypass_all_protections(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 60000) -> bool:
+        """
+        Giải pháp tổng hợp để bypass nhiều hệ thống bảo vệ bot cùng lúc
+        
+        Args:
+            url: URL cần truy cập
+            page: Trang để sử dụng, mặc định là self.page
+            timeout: Thời gian chờ tối đa (ms)
+            
+        Returns:
+            bool: True nếu bypass thành công, False nếu không
+        """
+        
+        target_page = page if page else self.page
+        
+        # 1. Tạo context với cài đặt chống phát hiện cao
+        await self.create_stealth_context()
+        
+        # 2. Cài đặt fingerprint evasion ở mức cao nhất
+        await self.add_browser_fingerprint_evasions(level="extreme")
+        
+        # 3. Thiết lập các tham số cho trình duyệt
+        await self.context.add_init_script("""
+        () => {
+            // Vô hiệu hóa feature detection APIs
+            Navigator.prototype.hasOwnProperty = function(property) {
+                if (property === 'webdriver') {
+                    return false;
+                }
+                return Object.getPrototypeOf(this).hasOwnProperty.apply(this, arguments);
+            };
+            
+            // Giả lập các API tracking
+            window.navigator.getBattery = function() { 
+                return Promise.resolve({
+                    charging: true,
+                    chargingTime: Infinity,
+                    dischargingTime: Infinity,
+                    level: 0.98
+                })
+            };
+
+            // Giả lập fonts
+            Object.defineProperty(document, 'fonts', {
+                get: function() {
+                    return {
+                        ready: Promise.resolve(),
+                        check: function() { return true; },
+                        load: function() { return Promise.resolve([]); }
+                    }
+                }
+            });
+            
+            // Giả mạo màn hình và thông tin hệ thống
+            Object.defineProperty(screen, 'width', { value: 1920 });
+            Object.defineProperty(screen, 'height', { value: 1080 });
+            Object.defineProperty(screen, 'colorDepth', { value: 24 });
+            
+            // Chống phát hiện tự động hóa thông qua Performance API
+            const originalGetEntries = Performance.prototype.getEntries;
+            Performance.prototype.getEntries = function() {
+                const entries = originalGetEntries.apply(this, arguments);
+                // Thêm độ trễ giả để trông như người dùng thật
+                const fakeEntries = entries.map(entry => {
+                    if (entry.entryType === 'navigation') {
+                        entry.domComplete += Math.random() * 100;
+                        entry.domInteractive += Math.random() * 50;
+                    }
+                    return entry;
+                });
+                return fakeEntries;
+            };
+        }
+        """)
+        
+        # 4. Chặn các script phát hiện bot phổ biến
+        await target_page.route('**/*bot*detector*', lambda route: route.abort())
+        await target_page.route('**/*fingerprint*', lambda route: route.abort())
+        await target_page.route('**/*captcha*.js', lambda route: route.continue_()) 
+        await target_page.route('**/*px*.js', lambda route: route.abort())  # PerimeterX
+        await target_page.route('**/*fpjs*', lambda route: route.abort())   # FingerprintJS
+        await target_page.route('**/*datadome*.js', lambda route: route.abort())  # DataDome
+        await target_page.route('**/*tmx*', lambda route: route.abort())    # ThreatMetrix
+        
+        # 5. Thiết lập headers trình duyệt thực
+        await target_page.set_extra_http_headers({
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Ch-Ua": '"Chromium";v="122", "Google Chrome";v="122", "Not(A:Brand";v="24"',
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"macOS"',
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-Mode": "navigate", 
+            "Sec-Fetch-User": "?1",
+            "Sec-Fetch-Dest": "document",
+            "Connection": "keep-alive",
+            "Cache-Control": "max-age=0",
+            "DNT": "1"  # Do Not Track
+        })
+        
+        # 6. Thêm cookies để vượt qua một số hệ thống bảo vệ phổ biến
+        domain = urlparse(url).netloc
+        await self.context.add_cookies([
+            # DataDome
+            {
+                'name': 'datadome',
+                'value': f"{random.randint(1, 9)}|{int(time.time())}|" + ''.join(random.choice('0123456789abcdef') for _ in range(24)),
+                'domain': domain,
+                'path': '/'
+            },
+            # PerimeterX
+            {
+                'name': '_pxhd', 
+                'value': ''.join(random.choice('0123456789abcdef') for _ in range(64)),
+                'domain': domain,
+                'path': '/'
+            },
+            # ThreatMetrix
+            {
+                'name': 'tmSessionId',
+                'value': ''.join(random.choice('0123456789abcdef') for _ in range(32)),
+                'domain': domain,
+                'path': '/'
+            },
+            # ShieldSquare
+            {
+                'name': '_ss_uid',
+                'value': random.random() + '.' + str(int(time.time())),
+                'domain': domain,
+                'path': '/'
+            }
+        ])
+        
+        # 7. Truy cập URL
+        try:
+            await target_page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Lỗi khi truy cập URL: {e}")
+            # Nếu có lỗi, vẫn tiếp tục thử bypass
+        
+        # 8. Thực hiện chuyển động chuột tự nhiên
+        await self.perform_human_like_mouse_movements(target_page)
+        
+        # 9. Kiểm tra và bypass các hệ thống bảo vệ phổ biến
+        protection_checks = [
+            {
+                'name': 'Vercel Security Checkpoint',
+                'detector': lambda: self.element_exists("text=Security Check", timeout=3000) or 
+                                self.element_exists("text=Vercel Security", timeout=3000) or
+                                self.element_exists("[data-testid='security-checkpoint']", timeout=3000),
+                'bypass': lambda: self.bypass_vercel_security_checkpoint(url, page=target_page)
+            },
+            {
+                'name': 'Cloudflare',
+                'detector': lambda: self.element_exists("#cf-challenge-running", timeout=3000) or
+                                self.element_exists(".cf-browser-verification", timeout=3000),
+                'bypass': lambda: self.bypass_cloudflare(url, page=target_page)
+            },
+            {
+                'name': 'PerimeterX/HUMAN',
+                'detector': lambda: self.element_exists('text=/Access Denied|Security Challenge|Please wait/i', timeout=3000) or
+                                self.element_exists('[id^="px-captcha"]', timeout=3000),
+                'bypass': lambda: self.bypass_perimeterx(url)
+            },
+            {
+                'name': 'Arkose Labs (FunCaptcha)',
+                'detector': lambda: self.element_exists("iframe[src*='arkose']", timeout=3000) or
+                                self.element_exists("iframe[src*='funcaptcha']", timeout=3000),
+                'bypass': lambda: self.bypass_arkose_labs(url, page=target_page)
+            },
+            {
+                'name': 'DataDome',
+                'detector': lambda: self.element_exists('iframe[src*="datadome"]', timeout=3000),
+                'bypass': lambda: self.bypass_datadome(url, page=target_page)
+            },
+            {
+                'name': 'Imperva/Incapsula',
+                'detector': lambda: self.element_exists("div[class*='PerimeterX'] iframe", timeout=3000) or
+                                self.element_exists("iframe[src*='incap']", timeout=3000) or
+                                self.element_exists('meta[name="robots"][content*="noindex"]', timeout=3000),
+                'bypass': lambda: self.bypass_imperva(url, page=target_page)
+            },
+            {
+                'name': 'Akamai Bot Manager',
+                'detector': lambda: self.run_js("!!document.cookie.match(/_abck=/)", page=target_page),
+                'bypass': lambda: self.bypass_akamai(url, page=target_page)
+            },
+            {
+                'name': 'ShieldSquare/Radware',
+                'detector': lambda: self.element_exists("[id*='ss-captcha']", timeout=3000) or
+                                self.run_js("!!document.cookie.match(/_ss_/)", page=target_page),
+                'bypass': lambda: self.bypass_shieldsquare(url, page=target_page)
+            },
+            {
+                'name': 'ThreatMetrix',
+                'detector': lambda: self.run_js("!!(window.tmx || document.querySelector('script[src*=\"tmx\"]'))", page=target_page),
+                'bypass': lambda: self.bypass_threatmetrix(url, page=target_page)
+            },
+            {
+                'name': 'BotD/FingerprintJS',
+                'detector': lambda: self.run_js("!!(window.FingerprintJS || document.querySelector('script[src*=\"fpjs\"]'))", page=target_page),
+                'bypass': lambda: self.bypass_botd(url, page=target_page)
+            },
+            {
+                'name': 'Google reCAPTCHA',
+                'detector': lambda: self.element_exists('.g-recaptcha', timeout=3000) or 
+                                self.element_exists('iframe[src*="recaptcha"]', timeout=3000),
+                'bypass': lambda: self.auto_click_recapcha()
+            }
+        ]
+        
+        # Check each protection and apply bypass if detected
+        protection_detected = False
+        for check in protection_checks:
+            try:
+                if await check['detector']():
+                    protection_detected = True
+                    await check['bypass']()
+            except Exception as e:
+                raise Exception(f"Lỗi khi kiểm tra/bypass {check['name']}: {e}")
+        
+        # 10. Kiểm tra thêm một lần nữa nếu có bất kỳ barrier nào còn lại
+        if protection_detected:
+            # Đợi 5 giây để các bypass có thời gian hoạt động
+            await asyncio.sleep(5)
+            
+            # Kiểm tra xem trang có nội dung thực sự hay vẫn là trang bảo vệ
+            page_content = await target_page.content()
+            if (
+                'security check' in page_content.lower() or 
+                'captcha' in page_content.lower() or 
+                'bot detection' in page_content.lower() or
+                'checking your browser' in page_content.lower() or
+                'please wait' in page_content.lower() and 'verifying' in page_content.lower()
+            ):
+                # Thử lại với cách khác nếu vẫn còn bị chặn
+                try:
+                    # Thử lại với certificate bypass nếu có thể là lỗi SSL
+                    await target_page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+                    # Thực hiện thêm một số di chuyển chuột ngẫu nhiên
+                    await self.perform_human_like_mouse_movements(target_page)
+                except Exception:
+                    return False
+        
+        # 11. Đợi trang load hoàn tất
+        try:
+            await target_page.wait_for_load_state("networkidle", timeout=timeout)
+        except Exception as e:
+            raise Exception(f"Lỗi khi đợi trang load hoàn tất: {e}")
+        
+        # 12. Kiểm tra lần cuối xem đã bypass thành công hay chưa
+        try:
+            final_url = await target_page.url
+            final_content = await target_page.content()
+            
+            # Các dấu hiệu chỉ ra bypass thất bại
+            failure_indicators = [
+                'denied', 'blocked', 'captcha', 'challenge', 
+                'security check', 'bot detection', 'suspicious activity',
+                'access to this page has been denied'
+            ]
+            
+            for indicator in failure_indicators:
+                if indicator in final_content.lower():
+                    return False
+                    
+            # Nếu URL cuối cùng khác với URL ban đầu và chứa các tham số như _cf_chl_
+            # hoặc các tham số liên quan đến bảo mật khác, có thể đã thất bại
+            if 'cf_chl' in final_url or 'captcha' in final_url or 'challenge' in final_url:
+                return False
+                
+            return True
+            
+        except Exception as e:
+            return False
+    
