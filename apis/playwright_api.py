@@ -1031,7 +1031,1423 @@ class PlaywrightAPI:
             f'document.querySelector("{selector}").textContent.includes("{text}")',
             timeout=timeout
         )
+        
+    async def simulate_human_behavior(self, page: Optional[AsyncPage] = None):
+        """Mô phỏng các hành vi người dùng thực trong quá trình tự động hóa"""
+        target_page = page if page else self.page
+        
+        # 1. Thêm độ trễ ngẫu nhiên giữa các hành động
+        await asyncio.sleep(random.uniform(1.2, 3.5))
+        
+        # 2. Di chuyển chuột không mục đích (browsing)
+        await self.perform_human_like_mouse_movements(target_page)
+        
+        # 3. Đôi khi cuộn trang một cách tự nhiên
+        if random.random() < 0.7:
+            # Cuộn xuống với tốc độ thay đổi
+            for _ in range(random.randint(3, 8)):
+                scroll_y = random.randint(100, 300)
+                await target_page.evaluate(f"window.scrollBy(0, {scroll_y})")
+                await asyncio.sleep(random.uniform(0.3, 0.7))
+            
+            # Đôi khi cuộn lại lên
+            if random.random() < 0.4:
+                await asyncio.sleep(random.uniform(0.8, 2.0))
+                for _ in range(random.randint(1, 4)):
+                    scroll_y = random.randint(50, 200)
+                    await target_page.evaluate(f"window.scrollBy(0, -{scroll_y})")
+                    await asyncio.sleep(random.uniform(0.3, 0.7))
+        
+        # 4. Thỉnh thoảng focus vào các phần tử khác nhau
+        elements = ["a", "button", "div", "p", "h2", "img"]
+        for _ in range(random.randint(1, 3)):
+            element = random.choice(elements)
+            try:
+                elements_on_page = await target_page.query_selector_all(element)
+                if elements_on_page and len(elements_on_page) > 0:
+                    random_element = elements_on_page[random.randint(0, min(len(elements_on_page)-1, 10))]
+                    await random_element.hover()
+                    await asyncio.sleep(random.uniform(0.3, 1.2))
+            except:
+                pass
              
+    async def simulate_reading_behavior(self, page: Optional[AsyncPage] = None, min_read_time: int = 10, max_read_time: int = 40):
+        """
+        Mô phỏng hành vi đọc nội dung của người dùng thực.
+        
+        Args:
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            min_read_time: Thời gian đọc tối thiểu (giây)
+            max_read_time: Thời gian đọc tối đa (giây)
+        """
+        target_page = page if page else self.page
+        
+        # Lấy chiều cao trang
+        total_height = await target_page.evaluate("document.body.scrollHeight")
+        viewport_height = await target_page.evaluate("window.innerHeight")
+        
+        # Thời gian đọc tổng cộng (giây)
+        total_read_time = random.uniform(min_read_time, max_read_time)
+        start_time = time.time()
+        
+        # Vị trí cuộn hiện tại
+        current_position = 0
+        
+        while time.time() - start_time < total_read_time:
+            # Mô phỏng đọc từng đoạn
+            await asyncio.sleep(random.uniform(1.5, 4.0))  # Thời gian dừng đọc
+            
+            # Xác định đoạn văn bản chính để focus vào đọc
+            try:
+                paragraphs = await target_page.query_selector_all('p, h1, h2, h3, h4, article, section')
+                if paragraphs and len(paragraphs) > 0:
+                    # Chọn ngẫu nhiên một đoạn văn để focus
+                    random_para = paragraphs[min(int(current_position/viewport_height * len(paragraphs)), len(paragraphs)-1)]
+                    
+                    # Cuộn đến đoạn văn đó
+                    await random_para.scroll_into_view_if_needed()
+                    
+                    # Di chuyển chuột đến đoạn văn
+                    await random_para.hover()
+                    
+                    # Mô phỏng đọc bằng cách select một phần văn bản (thỉnh thoảng)
+                    if random.random() < 0.2:
+                        # Chọn một phần văn bản
+                        await target_page.evaluate("""
+                            (element) => {
+                                const range = document.createRange();
+                                const selection = window.getSelection();
+                                range.selectNodeContents(element);
+                                selection.removeAllRanges();
+                                selection.addRange(range);
+                                
+                                // Chọn chỉ một phần của đoạn văn
+                                const textLength = element.textContent.length;
+                                if (textLength > 10) {
+                                    const start = Math.floor(Math.random() * (textLength - 10));
+                                    const end = start + Math.floor(Math.random() * 10) + 3;
+                                    
+                                    if (document.createRange && window.getSelection) {
+                                        range.setStart(element.firstChild, start);
+                                        range.setEnd(element.firstChild, end);
+                                        selection.removeAllRanges();
+                                        selection.addRange(range);
+                                    }
+                                }
+                            }
+                        """, random_para)
+                        
+                        # Giữ lựa chọn một lúc
+                        await asyncio.sleep(random.uniform(0.5, 1.2))
+                        
+                        # Bỏ lựa chọn
+                        if random.random() < 0.5:
+                            await target_page.evaluate("""
+                                () => {
+                                    window.getSelection().removeAllRanges();
+                                }
+                            """)
+                
+                # Cuộn xuống với tốc độ đọc tự nhiên
+                scroll_step = random.randint(100, 300)
+                current_position = min(current_position + scroll_step, total_height - viewport_height)
+                await target_page.evaluate(f"window.scrollTo(0, {current_position})")
+                
+                # Thỉnh thoảng cuộn lên một chút, như khi đọc lại nội dung
+                if random.random() < 0.15 and current_position > viewport_height:
+                    scroll_back = random.randint(100, 300)
+                    current_position = max(0, current_position - scroll_back)
+                    await target_page.evaluate(f"window.scrollTo(0, {current_position})")
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    
+            except Exception as e:
+                # Xử lý lỗi nếu có
+                pass
+                
+            # Mô phỏng chuyển động mắt bằng cách di chuyển chuột một chút
+            try:
+                x_offset = random.randint(-10, 10)
+                y_offset = random.randint(-5, 20)
+                
+                # Lấy vị trí chuột hiện tại
+                mouse_pos = await target_page.evaluate("""
+                    () => {
+                        return {
+                            x: window.mouseX || window.innerWidth/2,
+                            y: window.mouseY || window.innerHeight/3
+                        }
+                    }
+                """)
+                
+                # Di chuyển chuột một chút như đang đọc
+                x = mouse_pos['x'] + x_offset
+                y = mouse_pos['y'] + y_offset
+                await target_page.mouse.move(x, y)
+                
+            except Exception as e:
+                pass         
+             
+    async def simulate_search_behavior(self, search_selector: str, search_terms: List[str], page: Optional[AsyncPage] = None):
+        """
+        Mô phỏng hành vi tìm kiếm tự nhiên.
+        
+        Args:
+            search_selector: CSS selector của ô tìm kiếm
+            search_terms: Danh sách các từ khóa tìm kiếm
+            page: Trang để thực hiện hành vi, mặc định là self.page
+        """
+        target_page = page if page else self.page
+        
+        if not search_terms:
+            return
+        
+        search_term = random.choice(search_terms)
+        
+        # Đôi khi thực hiện một số thao tác trước khi tìm kiếm
+        if random.random() < 0.3:
+            await self.perform_human_like_mouse_movements(target_page)
+        
+        # Focus vào ô tìm kiếm
+        try:
+            await target_page.focus(search_selector)
+            await asyncio.sleep(random.uniform(0.3, 0.8))
+            
+            # Xóa nội dung ô tìm kiếm (nếu có)
+            await target_page.evaluate(f"""
+                (selector) => {{
+                    const input = document.querySelector(selector);
+                    if (input) input.value = '';
+                }}
+            """, search_selector)
+            
+            # Nhập từ khóa tìm kiếm kiểu người dùng thực
+            for i, char in enumerate(search_term):
+                # Tạo độ trễ không đều giữa các ký tự
+                if i > 0:
+                    # Tạo độ trễ dài hơn ở giữa các từ
+                    if search_term[i-1] == ' ':
+                        await asyncio.sleep(random.uniform(0.3, 0.7))
+                    else:
+                        typing_speed = random.normalvariate(0.1, 0.05)  # Mean: 100ms, StdDev: 50ms
+                        await asyncio.sleep(max(0.05, min(0.3, typing_speed)))
+                
+                # Đôi khi mắc lỗi và sửa
+                if random.random() < 0.05 and char.isalpha():  # 5% cơ hội gõ sai
+                    wrong_char = random.choice('abcdefghijklmnopqrstuvwxyz')
+                    await target_page.type(search_selector, wrong_char, delay=0)
+                    await asyncio.sleep(random.uniform(0.1, 0.3))
+                    await target_page.keyboard.press('Backspace')
+                    await asyncio.sleep(random.uniform(0.1, 0.2))
+                
+                # Gõ ký tự thực
+                await target_page.type(search_selector, char, delay=0)
+            
+            # Đôi khi dừng lại và suy nghĩ trước khi nhấn Enter
+            if random.random() < 0.4:
+                await asyncio.sleep(random.uniform(0.8, 2.0))
+                
+                # Đôi khi sửa lại từ khóa tìm kiếm
+                if random.random() < 0.3:
+                    backspaces = random.randint(1, min(3, len(search_term)))
+                    for _ in range(backspaces):
+                        await target_page.keyboard.press('Backspace')
+                        await asyncio.sleep(random.uniform(0.1, 0.3))
+                    
+                    # Thêm vài ký tự mới
+                    additional_text = " " + random.choice(["best", "review", "how to", "vs", "price"])
+                    for char in additional_text:
+                        await target_page.type(search_selector, char, delay=0)
+                        await asyncio.sleep(random.uniform(0.1, 0.2))
+            
+            # Nhấn Enter để tìm kiếm
+            await asyncio.sleep(random.uniform(0.3, 0.7))
+            await target_page.keyboard.press('Enter')
+            
+            # Đợi kết quả tìm kiếm
+            await target_page.wait_for_load_state('networkidle')
+            
+            # Mô phỏng xem các kết quả tìm kiếm
+            if random.random() < 0.8:  # 80% cơ hội xem qua kết quả
+                await self.simulate_reading_behavior(target_page, 
+                                                min_read_time=5, 
+                                                max_read_time=15)
+                
+        except Exception as e:
+            # Xử lý lỗi nếu có
+            pass         
+             
+    async def simulate_browsing_items(self, item_selector: str, page: Optional[AsyncPage] = None, 
+                                min_items: int = 3, max_items: int = 8):
+        """
+        Mô phỏng hành vi duyệt qua các mục (sản phẩm, bài viết, v.v.)
+        
+        Args:
+            item_selector: CSS selector chọn các mục (sản phẩm, bài viết)
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            min_items: Số mục tối thiểu để xem
+            max_items: Số mục tối đa để xem
+        """
+        target_page = page if page else self.page
+        
+        try:
+            # Lấy danh sách các mục
+            items = await target_page.query_selector_all(item_selector)
+            if not items:
+                return
+            
+            # Quyết định số lượng mục cần xem
+            num_items = min(random.randint(min_items, max_items), len(items))
+            
+            # Bắt đầu từ vị trí ngẫu nhiên nếu có nhiều mục
+            start_index = 0
+            if len(items) > num_items:
+                start_index = random.randint(0, len(items) - num_items)
+            
+            # Duyệt qua từng mục
+            for i in range(start_index, start_index + num_items):
+                if i >= len(items):
+                    break
+                    
+                # Cuộn đến mục này
+                await items[i].scroll_into_view_if_needed()
+                await asyncio.sleep(random.uniform(0.5, 1.5))
+                
+                # Di chuyển chuột đến mục
+                try:
+                    box = await items[i].bounding_box()
+                    if box:
+                        # Di chuyển chuột đến vị trí ngẫu nhiên trong mục
+                        x = box['x'] + random.uniform(box['width'] * 0.2, box['width'] * 0.8)
+                        y = box['y'] + random.uniform(box['height'] * 0.2, box['height'] * 0.8)
+                        
+                        # Di chuyển chuột với quỹ đạo tự nhiên
+                        current_position = await target_page.evaluate("""
+                            () => {
+                                return {
+                                    x: window.mouseX || window.innerWidth/2,
+                                    y: window.mouseY || window.innerHeight/2
+                                }
+                            }
+                        """)
+                        
+                        # Tạo đường cong cho di chuyển chuột
+                        steps = random.randint(10, 20)
+                        for step in range(1, steps + 1):
+                            progress = step / steps
+                            ease = -4 * progress * progress + 4 * progress  # easing function
+                            
+                            # Thêm đường cong vào quỹ đạo
+                            curve_x = math.sin(progress * math.pi) * random.uniform(5, 20)
+                            curve_y = math.cos(progress * math.pi * 0.5) * random.uniform(5, 15)
+                            
+                            # Tính toán vị trí mới
+                            next_x = current_position['x'] + (x - current_position['x']) * ease + curve_x
+                            next_y = current_position['y'] + (y - current_position['y']) * ease + curve_y
+                            
+                            await target_page.mouse.move(next_x, next_y)
+                            await asyncio.sleep(random.uniform(0.01, 0.03))
+                        
+                        # Hover trên mục
+                        await asyncio.sleep(random.uniform(0.5, 2.0))
+                        
+                        # Đôi khi thực hiện các thao tác với mục
+                        if random.random() < 0.3:  # 30% cơ hội click vào mục
+                            # Click vào mục
+                            await target_page.mouse.click(x, y)
+                            
+                            # Đợi trang mới tải
+                            await target_page.wait_for_load_state('networkidle')
+                            
+                            # Đọc nội dung
+                            await self.simulate_reading_behavior(target_page, 
+                                                            min_read_time=8, 
+                                                            max_read_time=30)
+                            
+                            # Quay lại trang trước
+                            await target_page.go_back()
+                            await target_page.wait_for_load_state('networkidle')
+                            
+                            # Cập nhật lại danh sách mục vì DOM có thể đã thay đổi
+                            items = await target_page.query_selector_all(item_selector)
+                except Exception as e:
+                    # Bỏ qua lỗi và tiếp tục với mục tiếp theo
+                    continue
+                    
+                # Đôi khi scroll chậm để đọc mục hiện tại
+                if random.random() < 0.4:
+                    await asyncio.sleep(random.uniform(1.0, 3.0))
+        
+        except Exception as e:
+            # Xử lý lỗi nếu có
+            pass       
+             
+    async def simulate_form_filling(self, form_data: Dict[str, str], page: Optional[AsyncPage] = None, submit_selector: str = "button[type='submit']"):
+        """
+        Mô phỏng hành vi điền form giống người dùng thực.
+        
+        Args:
+            form_data: Dictionary với key là CSS selector và value là giá trị cần điền
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            submit_selector: CSS selector của nút submit form
+        """
+        target_page = page if page else self.page
+        
+        try:
+            # Thứ tự điền form ngẫu nhiên (nhưng thường là từ trên xuống)
+            selectors = list(form_data.keys())
+            if random.random() < 0.8:  # 80% trường hợp điền theo thứ tự
+                random.shuffle(selectors)  # Shuffle nhẹ nhàng
+            
+            # Điền từng trường
+            for selector in selectors:
+                # Đôi khi di chuyển chuột một cách tự nhiên trước khi focus
+                if random.random() < 0.7:
+                    await self.perform_human_like_mouse_movements(target_page, num_points=random.randint(1, 3))
+                
+                # Scroll đến phần tử nếu cần
+                try:
+                    element = await target_page.query_selector(selector)
+                    if element:
+                        await element.scroll_into_view_if_needed()
+                        
+                        # Đôi khi nhấp chuột vào trường trước khi nhập
+                        if random.random() < 0.8:
+                            await element.click(delay=random.uniform(30, 100))
+                        else:
+                            await element.focus()
+                        
+                        # Đợi một chút trước khi bắt đầu gõ
+                        await asyncio.sleep(random.uniform(0.3, 1.0))
+                        
+                        # Nếu là trường password, điền nhanh hơn và ít lỗi hơn
+                        is_password = await target_page.evaluate(f"""
+                            (selector) => {{
+                                const el = document.querySelector(selector);
+                                return el && (el.type === 'password' || el.getAttribute('autocomplete') === 'current-password');
+                            }}
+                        """, selector)
+                        
+                        value = form_data[selector]
+                        
+                        # Kiểm tra xem đây có phải là dropdown không
+                        is_dropdown = await target_page.evaluate(f"""
+                            (selector) => {{
+                                const el = document.querySelector(selector);
+                                return el && (el.tagName === 'SELECT');
+                            }}
+                        """, selector)
+                        
+                        if is_dropdown:
+                            # Xử lý dropdown - chọn option
+                            await target_page.select_option(selector, value)
+                            await asyncio.sleep(random.uniform(0.5, 1.0))
+                        else:
+                            # Xử lý input thông thường
+                            
+                            # Xóa nội dung hiện có
+                            current_value = await target_page.evaluate(f"""
+                                (selector) => {{
+                                    const el = document.querySelector(selector);
+                                    return el ? el.value : '';
+                                }}
+                            """, selector)
+                            
+                            if current_value:
+                                # Xóa nội dung hiện có
+                                if len(current_value) > 15 or random.random() < 0.3:
+                                    # Select all và xóa
+                                    await target_page.keyboard.down('Control')  # hoặc Meta trên macOS
+                                    await target_page.keyboard.press('a')
+                                    await target_page.keyboard.up('Control')
+                                    await asyncio.sleep(random.uniform(0.2, 0.4))
+                                    await target_page.keyboard.press('Backspace')
+                                else:
+                                    # Xóa từng ký tự
+                                    for _ in range(len(current_value)):
+                                        await target_page.keyboard.press('Backspace')
+                                        await asyncio.sleep(random.uniform(0.05, 0.1))
+                            
+                            # Nhập văn bản mới
+                            for i, char in enumerate(value):
+                                # Điều chỉnh tốc độ gõ
+                                if is_password:
+                                    # Gõ nhanh hơn với mật khẩu
+                                    typing_speed = random.uniform(0.05, 0.15)
+                                else:
+                                    # Tốc độ không đều cho các ký tự bình thường
+                                    base_speed = random.normalvariate(0.1, 0.05)
+                                    
+                                    # Chậm hơn sau dấu câu hoặc khoảng trắng
+                                    if i > 0 and value[i-1] in ['.', ',', ' ', '-']:
+                                        typing_speed = base_speed + random.uniform(0.1, 0.3)
+                                    else:
+                                        typing_speed = max(0.05, min(0.3, base_speed))
+                                    
+                                    # Đôi khi dừng lại để "suy nghĩ"
+                                    if random.random() < 0.05:
+                                        typing_speed += random.uniform(0.3, 0.8)
+                                
+                                # Đôi khi gõ sai và sửa lại (chỉ áp dụng cho text, không phải password)
+                                if not is_password and random.random() < 0.03 and char.isalnum():
+                                    typo_char = random.choice('abcdefghijklmnopqrstuvwxyz0123456789')
+                                    await target_page.type(selector, typo_char, delay=0)
+                                    await asyncio.sleep(random.uniform(0.1, 0.3))
+                                    await target_page.keyboard.press('Backspace')
+                                    await asyncio.sleep(random.uniform(0.1, 0.2))
+                                
+                                # Gõ ký tự chính xác
+                                await target_page.type(selector, char, delay=0)
+                                await asyncio.sleep(typing_speed)
+                        
+                        # Đợi một chút sau khi điền xong trường này
+                        await asyncio.sleep(random.uniform(0.3, 1.2))
+                
+                except Exception as e:
+                    # Bỏ qua lỗi và tiếp tục với trường tiếp theo
+                    continue
+            
+            # Đôi khi di chuyển chuột một chút trước khi submit
+            if random.random() < 0.5:
+                await self.perform_human_like_mouse_movements(target_page, num_points=random.randint(1, 3))
+            
+            # Submit form
+            submit_button = await target_page.query_selector(submit_selector)
+            if submit_button:
+                # Scroll đến nút submit
+                await submit_button.scroll_into_view_if_needed()
+                
+                # Hover trước khi click
+                await submit_button.hover()
+                await asyncio.sleep(random.uniform(0.3, 0.8))
+                
+                # Click submit
+                await submit_button.click()
+                
+                # Đợi phản hồi
+                await target_page.wait_for_load_state('networkidle')
+        
+        except Exception as e:
+            # Xử lý lỗi nếu có
+            pass         
+             
+    async def simulate_mobile_behavior(self, page: Optional[AsyncPage] = None, duration: int = 30):
+        """
+        Mô phỏng đầy đủ các hành vi người dùng trên thiết bị di động.
+        
+        Args:
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            duration: Thời gian tối đa dành cho việc mô phỏng (giây)
+        """
+        target_page = page if page else self.page
+        
+        try:
+            # Lấy kích thước viewport
+            viewport = await target_page.evaluate("""
+                () => {
+                    return {
+                        width: window.innerWidth,
+                        height: window.innerHeight
+                    }
+                }
+            """)
+            width, height = viewport['width'], viewport['height']
+            
+            # Sửa lỗi trong phương thức gốc - cần thêm đợi sau tap
+            async def perform_tap(x, y):
+                await target_page.touchscreen.tap(x, y)
+                await asyncio.sleep(random.uniform(0.3, 1.0))
+            
+            # Thiết lập thời gian bắt đầu
+            start_time = time.time()
+            
+            # Mô phỏng các hành vi di động cho đến khi hết thời gian
+            while time.time() - start_time < duration:
+                # Chọn hành vi ngẫu nhiên để thực hiện
+                behavior = random.choices(
+                    ['swipe', 'zoom', 'tap', 'rotate', 'scroll', 'pause'],
+                    weights=[0.4, 0.15, 0.25, 0.05, 0.1, 0.05],
+                    k=1
+                )[0]
+                
+                # 1. Mô phỏng vuốt (swipe)
+                if behavior == 'swipe':
+                    # Xác định hướng vuốt: lên, xuống, trái, phải
+                    swipe_direction = random.choice(['up', 'down', 'left', 'right'])
+                    
+                    # Điểm bắt đầu vuốt
+                    if swipe_direction in ['up', 'down']:
+                        start_x = random.uniform(width * 0.2, width * 0.8)
+                        start_y = random.uniform(height * 0.3, height * 0.7) if swipe_direction == 'up' else random.uniform(height * 0.3, height * 0.5)
+                    else:  # trái, phải
+                        start_x = random.uniform(width * 0.7, width * 0.9) if swipe_direction == 'left' else random.uniform(width * 0.1, width * 0.3)
+                        start_y = random.uniform(height * 0.3, height * 0.7)
+                    
+                    # Điểm kết thúc vuốt
+                    if swipe_direction == 'up':
+                        end_x = start_x + random.uniform(-30, 30)
+                        end_y = start_y - random.uniform(height * 0.3, height * 0.5)
+                    elif swipe_direction == 'down':
+                        end_x = start_x + random.uniform(-30, 30)
+                        end_y = start_y + random.uniform(height * 0.3, height * 0.5)
+                    elif swipe_direction == 'left':
+                        end_x = start_x - random.uniform(width * 0.4, width * 0.6)
+                        end_y = start_y + random.uniform(-30, 30)
+                    else:  # right
+                        end_x = start_x + random.uniform(width * 0.4, width * 0.6)
+                        end_y = start_y + random.uniform(-30, 30)
+                    
+                    # Kiểm tra xem điểm kết thúc có nằm trong viewport không
+                    end_x = max(10, min(width - 10, end_x))
+                    end_y = max(10, min(height - 10, end_y))
+                    
+                    # Bắt đầu chạm
+                    await target_page.touchscreen.tap(start_x, start_y)
+                    await asyncio.sleep(random.uniform(0.05, 0.15))  # Chờ một chút
+                    
+                    # Thực hiện vuốt
+                    steps = random.randint(5, 15)
+                    for i in range(1, steps + 1):
+                        progress = i / steps
+                        # Sử dụng hàm easing để tạo chuyển động mượt mà
+                        eased_progress = -math.cos(progress * math.pi) / 2 + 0.5
+                        
+                        current_x = start_x + (end_x - start_x) * eased_progress
+                        current_y = start_y + (end_y - start_y) * eased_progress
+                        
+                        # Mô phỏng di chuyển ngón tay
+                        await target_page.mouse.move(current_x, current_y)
+                        await asyncio.sleep(random.uniform(0.01, 0.03))
+                    
+                    # Kết thúc chạm
+                    await target_page.mouse.up()
+                    
+                    # Đợi trang cuộn xong
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    
+                    # Đôi khi thực hiện một vuốt ngược lại
+                    if random.random() < 0.3:
+                        # Vuốt ngược lại
+                        reverse_x = end_x + random.uniform(-20, 20)
+                        reverse_y = end_y + random.uniform(-20, 20)
+                        
+                        # Điểm kết thúc của vuốt ngược
+                        reverse_end_x = start_x + random.uniform(-30, 30)
+                        reverse_end_y = start_y + random.uniform(-30, 30)
+                        
+                        # Thực hiện vuốt ngược lại
+                        await target_page.touchscreen.tap(reverse_x, reverse_y)
+                        await asyncio.sleep(random.uniform(0.05, 0.15))
+                        
+                        steps = random.randint(5, 10)
+                        for i in range(1, steps + 1):
+                            progress = i / steps
+                            eased_progress = -math.cos(progress * math.pi) / 2 + 0.5
+                            
+                            current_x = reverse_x + (reverse_end_x - reverse_x) * eased_progress
+                            current_y = reverse_y + (reverse_end_y - reverse_y) * eased_progress
+                            
+                            await target_page.mouse.move(current_x, current_y)
+                            await asyncio.sleep(random.uniform(0.01, 0.03))
+                        
+                        await target_page.mouse.up()
+                        await asyncio.sleep(random.uniform(0.5, 1.5))
+                        
+                # 2. Mô phỏng zoom bằng hai ngón tay
+                elif behavior == 'zoom':
+                    # Chọn loại zoom: zoom in hoặc zoom out
+                    zoom_type = random.choice(['in', 'out'])
+                    center_x = random.uniform(width * 0.3, width * 0.7)
+                    center_y = random.uniform(height * 0.3, height * 0.7)
+                    
+                    # Khoảng cách ban đầu giữa các ngón tay
+                    initial_distance = random.randint(50, 120)
+                    # Khoảng cách cuối cùng (rộng hơn nếu zoom in, gần hơn nếu zoom out)
+                    final_distance = initial_distance * (random.uniform(1.5, 2.5) if zoom_type == 'in' else random.uniform(0.3, 0.7))
+                    
+                    # Thực hiện pinch zoom
+                    await target_page.evaluate(f"""
+                        () => {{
+                            // Tọa độ cho ngón tay thứ nhất
+                            const f1StartX = {center_x - initial_distance/2};
+                            const f1StartY = {center_y - initial_distance/2};
+                            const f1EndX = {center_x - final_distance/2};
+                            const f1EndY = {center_y - final_distance/2};
+                            
+                            // Tọa độ cho ngón tay thứ hai
+                            const f2StartX = {center_x + initial_distance/2};
+                            const f2StartY = {center_y + initial_distance/2};
+                            const f2EndX = {center_x + final_distance/2};
+                            const f2EndY = {center_y + final_distance/2};
+                            
+                            // Tạo sự kiện touch giả
+                            const touchStart = new TouchEvent('touchstart', {{
+                                bubbles: true,
+                                touches: [
+                                    new Touch({{
+                                        identifier: 0,
+                                        target: document.body,
+                                        clientX: f1StartX,
+                                        clientY: f1StartY
+                                    }}),
+                                    new Touch({{
+                                        identifier: 1,
+                                        target: document.body,
+                                        clientX: f2StartX,
+                                        clientY: f2StartY
+                                    }})
+                                ]
+                            }});
+                            
+                            const touchMove = new TouchEvent('touchmove', {{
+                                bubbles: true,
+                                touches: [
+                                    new Touch({{
+                                        identifier: 0,
+                                        target: document.body,
+                                        clientX: f1EndX,
+                                        clientY: f1EndY
+                                    }}),
+                                    new Touch({{
+                                        identifier: 1,
+                                        target: document.body,
+                                        clientX: f2EndX,
+                                        clientY: f2EndY
+                                    }})
+                                ]
+                            }});
+                            
+                            const touchEnd = new TouchEvent('touchend', {{
+                                bubbles: true,
+                                touches: []
+                            }});
+                            
+                            document.body.dispatchEvent(touchStart);
+                            
+                            // Đợi một chút trước khi move
+                            setTimeout(() => {{
+                                document.body.dispatchEvent(touchMove);
+                                
+                                // Đợi một chút trước khi kết thúc
+                                setTimeout(() => {{
+                                    document.body.dispatchEvent(touchEnd);
+                                }}, {int(random.uniform(100, 300))});
+                            }}, {int(random.uniform(50, 150))});
+                        }}
+                    """)
+                    
+                    # Đợi một chút sau khi zoom
+                    await asyncio.sleep(random.uniform(1.0, 3.0))
+                    
+                    # Đôi khi thực hiện zoom ngược lại
+                    if random.random() < 0.4:
+                        # Đổi loại zoom
+                        zoom_type = 'in' if zoom_type == 'out' else 'out'
+                        reversed_final_distance = initial_distance * (random.uniform(1.5, 2.5) if zoom_type == 'in' else random.uniform(0.3, 0.7))
+                        
+                        await target_page.evaluate(f"""
+                            () => {{
+                                const f1StartX = {center_x - final_distance/2};
+                                const f1StartY = {center_y - final_distance/2};
+                                const f1EndX = {center_x - reversed_final_distance/2};
+                                const f1EndY = {center_y - reversed_final_distance/2};
+                                
+                                const f2StartX = {center_x + final_distance/2};
+                                const f2StartY = {center_y + final_distance/2};
+                                const f2EndX = {center_x + reversed_final_distance/2};
+                                const f2EndY = {center_y + reversed_final_distance/2};
+                                
+                                const touchStart = new TouchEvent('touchstart', {{
+                                    bubbles: true,
+                                    touches: [
+                                        new Touch({{
+                                            identifier: 0,
+                                            target: document.body,
+                                            clientX: f1StartX,
+                                            clientY: f1StartY
+                                        }}),
+                                        new Touch({{
+                                            identifier: 1,
+                                            target: document.body,
+                                            clientX: f2StartX,
+                                            clientY: f2StartY
+                                        }})
+                                    ]
+                                }});
+                                
+                                const touchMove = new TouchEvent('touchmove', {{
+                                    bubbles: true,
+                                    touches: [
+                                        new Touch({{
+                                            identifier: 0,
+                                            target: document.body,
+                                            clientX: f1EndX,
+                                            clientY: f1EndY
+                                        }}),
+                                        new Touch({{
+                                            identifier: 1,
+                                            target: document.body,
+                                            clientX: f2EndX,
+                                            clientY: f2EndY
+                                        }})
+                                    ]
+                                }});
+                                
+                                const touchEnd = new TouchEvent('touchend', {{
+                                    bubbles: true,
+                                    touches: []
+                                }});
+                                
+                                document.body.dispatchEvent(touchStart);
+                                setTimeout(() => {{
+                                    document.body.dispatchEvent(touchMove);
+                                    setTimeout(() => {{
+                                        document.body.dispatchEvent(touchEnd);
+                                    }}, {int(random.uniform(100, 300))});
+                                }}, {int(random.uniform(50, 150))});
+                            }}
+                        """)
+                        
+                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                
+                # 3. Mô phỏng tap vào các phần tử
+                elif behavior == 'tap':
+                    # Chọn phần tử dễ tương tác
+                    selectors = ["a", "button", ".card", ".item", "li", ".product", 
+                                "[role=button]", "[tabindex]", ".menu-item", ".nav-item"]
+                    try:
+                        for _ in range(random.randint(1, 3)):
+                            selector = random.choice(selectors)
+                            elements = await target_page.query_selector_all(selector)
+                            
+                            if elements and len(elements) > 0:
+                                # Chọn một phần tử ngẫu nhiên từ danh sách
+                                random_idx = random.randint(0, min(len(elements)-1, 15))  # Giới hạn ở 15 phần tử đầu tiên
+                                random_element = elements[random_idx]
+                                
+                                # Đảm bảo phần tử nhìn thấy được
+                                is_visible = await target_page.evaluate("""
+                                    (element) => {
+                                        const rect = element.getBoundingClientRect();
+                                        return rect.width > 0 && 
+                                            rect.height > 0 && 
+                                            rect.top < window.innerHeight &&
+                                            rect.left < window.innerWidth &&
+                                            rect.bottom > 0 &&
+                                            rect.right > 0 &&
+                                            window.getComputedStyle(element).visibility !== 'hidden' &&
+                                            window.getComputedStyle(element).display !== 'none';
+                                    }
+                                """, random_element)
+                                
+                                if is_visible:
+                                    # Cuộn đến phần tử
+                                    await random_element.scroll_into_view_if_needed()
+                                    await asyncio.sleep(random.uniform(0.5, 1.0))
+                                    
+                                    # Lấy vị trí phần tử
+                                    box = await random_element.bounding_box()
+                                    if box:
+                                        # Tap tại vị trí ngẫu nhiên trong phần tử
+                                        tap_x = box['x'] + random.uniform(box['width'] * 0.2, box['width'] * 0.8)
+                                        tap_y = box['y'] + random.uniform(box['height'] * 0.2, box['height'] * 0.8)
+                                        
+                                        # Thực hiện tap
+                                        await perform_tap(tap_x, tap_y)
+                                        
+                                        # Đợi trang phản hồi
+                                        try:
+                                            await target_page.wait_for_load_state('networkidle', timeout=5000)
+                                        except:
+                                            pass
+                                        
+                                        # Đôi khi quay lại bằng nút back
+                                        if random.random() < 0.3:
+                                            try:
+                                                history_len = await target_page.evaluate("window.history.length")
+                                                if history_len > 1:
+                                                    await target_page.go_back()
+                                                    await target_page.wait_for_load_state('domcontentloaded')
+                                            except:
+                                                pass
+                    except Exception as e:
+                        pass
+                        
+                # 4. Mô phỏng xoay thiết bị
+                elif behavior == 'rotate':
+                    # Chỉ xoay trong 20% trường hợp
+                    current_orientation = await target_page.evaluate("""
+                        () => window.screen && window.screen.orientation ? 
+                        window.screen.orientation.type : 'portrait-primary'
+                    """)
+                    
+                    new_orientation = 'portrait-primary' if 'landscape' in current_orientation else 'landscape-primary'
+                    
+                    # Mô phỏng xoay thiết bị
+                    await target_page.evaluate(f"""
+                        () => {{
+                            // Cập nhật window.orientation (API cũ)
+                            Object.defineProperty(window, 'orientation', {{
+                                get: function() {{ 
+                                    return {90 if 'landscape' in new_orientation else 0}; 
+                                }}
+                            }});
+                            
+                            // Giả lập sự kiện orientationchange
+                            const event = new Event('orientationchange');
+                            window.dispatchEvent(event);
+                            
+                            // Cập nhật window.screen.orientation (API mới)
+                            if (window.screen && window.screen.orientation) {{
+                                Object.defineProperty(window.screen.orientation, 'type', {{
+                                    get: function() {{ return '{new_orientation}'; }}
+                                }});
+                                
+                                Object.defineProperty(window.screen.orientation, 'angle', {{
+                                    get: function() {{ return {90 if 'landscape' in new_orientation else 0}; }}
+                                }});
+                                
+                                // Giả lập sự kiện change cho orientation
+                                const orientationEvent = new Event('change');
+                                window.screen.orientation.dispatchEvent(orientationEvent);
+                            }}
+                            
+                            // Giả lập thay đổi kích thước màn hình
+                            const resizeEvent = new Event('resize');
+                            window.dispatchEvent(resizeEvent);
+                        }}
+                    """)
+                    
+                    # Chờ để trang phản hồi với hướng mới
+                    await asyncio.sleep(random.uniform(2.0, 4.0))
+                
+                # 5. Mô phỏng cuộn trang
+                elif behavior == 'scroll':
+                    # Đôi khi thực hiện cuộn động với tác động quán tính
+                    scroll_distance = random.randint(300, 800)
+                    scroll_direction = random.choice(['down', 'up'])
+                    scroll_multiplier = 1 if scroll_direction == 'down' else -1
+                    
+                    # Mô phỏng cuộn với gia tốc và giảm tốc
+                    steps = random.randint(10, 20)
+                    total_scroll = 0
+                    
+                    # Tạo mẫu cuộn có gia tốc và giảm tốc
+                    for i in range(steps):
+                        progress = i / (steps - 1)
+                        # Tạo đường cong: tăng tốc ở đầu, giảm tốc ở cuối
+                        if progress < 0.3:
+                            # Pha tăng tốc
+                            factor = progress / 0.3
+                        elif progress > 0.7:
+                            # Pha giảm tốc
+                            factor = (1 - progress) / 0.3
+                        else:
+                            # Pha giữ tốc độ
+                            factor = 1.0
+                        
+                        # Tính khoảng cuộn cho bước này
+                        scroll_step = int((scroll_distance / steps) * factor) * scroll_multiplier
+                        total_scroll += scroll_step
+                        
+                        # Thực hiện cuộn
+                        await target_page.evaluate(f"window.scrollBy(0, {scroll_step})")
+                        await asyncio.sleep(random.uniform(0.05, 0.12))
+                    
+                    # Đôi khi thêm "quán tính" sau khi cuộn
+                    if random.random() < 0.4:
+                        overshoot_steps = random.randint(2, 5)
+                        for i in range(overshoot_steps):
+                            # Tạo hiệu ứng quán tính (nhỏ dần và đổi chiều)
+                            inertia_step = int((scroll_distance / 10) * ((overshoot_steps - i) / overshoot_steps) 
+                                            * (1 if i % 2 == 0 else -1) * 0.2) * scroll_multiplier
+                            
+                            await target_page.evaluate(f"window.scrollBy(0, {inertia_step})")
+                            await asyncio.sleep(random.uniform(0.1, 0.2))
+                    
+                    # Đợi sau khi cuộn
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    
+                    # Đôi khi đọc nội dung sau khi cuộn
+                    if random.random() < 0.5:
+                        # Mô phỏng đọc bằng cách để dừng một khoảng thời gian
+                        await asyncio.sleep(random.uniform(2.0, 5.0))
+                
+                # 6. Mô phỏng tạm dừng (đọc nội dung)
+                elif behavior == 'pause':
+                    # Mô phỏng việc đọc nội dung
+                    pause_time = random.uniform(3.0, 8.0)
+                    await asyncio.sleep(pause_time)
+                    
+                    # Thỉnh thoảng thực hiện vuốt chậm để đọc tiếp
+                    if random.random() < 0.5:
+                        slow_scroll_distance = random.randint(50, 150)
+                        slow_scroll_steps = random.randint(8, 15)
+                        
+                        for _ in range(slow_scroll_steps):
+                            step = int(slow_scroll_distance / slow_scroll_steps)
+                            await target_page.evaluate(f"window.scrollBy(0, {step})")
+                            await asyncio.sleep(random.uniform(0.2, 0.5))
+                    
+            return True
+        
+        except Exception as e:
+            print(f"Error in simulate_mobile_behavior: {e}")
+            traceback.print_exc()
+            return False  
+    
+    async def simulate_social_media_behavior(self, page: Optional[AsyncPage] = None, duration: int = 60):
+        """
+        Mô phỏng hành vi duyệt mạng xã hội như một người dùng thật
+        
+        Args:
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            duration: Thời gian tối đa dành cho việc mô phỏng (giây)
+        """
+        target_page = page if page else self.page
+        
+        start_time = time.time()
+        
+        try:
+            # Xác định loại mạng xã hội (có thể mở rộng cho các mạng khác)
+            is_facebook = await target_page.evaluate("""
+                () => window.location.href.includes('facebook.com')
+            """)
+            
+            is_instagram = await target_page.evaluate("""
+                () => window.location.href.includes('instagram.com')
+            """)
+            
+            is_twitter = await target_page.evaluate("""
+                () => window.location.href.includes('twitter.com') || 
+                    window.location.href.includes('x.com')
+            """)
+            
+            is_tiktok = await target_page.evaluate("""
+                () => window.location.href.includes('tiktok.com')
+            """)
+            
+            is_linkedin = await target_page.evaluate("""
+                () => window.location.href.includes('linkedin.com')
+            """)
+            
+            is_youtube = await target_page.evaluate("""
+                () => window.location.href.includes('youtube.com')
+            """)
+            
+            # Cấu hình selector cho từng mạng xã hội
+            post_selectors = []
+            like_selectors = []
+            comment_selectors = []
+            share_selectors = []
+            feed_scroll_selector = "body"
+            story_selectors = []
+            
+            if is_facebook:
+                post_selectors = ["div[role='article']", ".x1yztbdb", "[data-ad-preview='message']"]
+                like_selectors = ["[aria-label*='Like']", "[aria-label*='thích']"]
+                comment_selectors = ["[aria-label*='Comment']", "[aria-label*='bình luận']"]
+                share_selectors = ["[aria-label*='Send']", "[aria-label*='Share']", "[aria-label*='chia sẻ']"]
+                story_selectors = [".x1i10hfl[role='button']", ".xukrpv[role='button']"]
+                feed_scroll_selector = "div[role='feed']"
+                
+            elif is_instagram:
+                post_selectors = ["article", "._aatb", "._ab6k"]
+                like_selectors = ["[aria-label*='Like']", "._aamw button", "._abl-"]
+                comment_selectors = ["[aria-label*='Comment']", "._aao9"]
+                story_selectors = [".x1i10hfl", "._aac4._aac5._aac6"]
+                
+            elif is_twitter:
+                post_selectors = ["article", "[data-testid='tweet']", ".css-1dbjc4n"]
+                like_selectors = ["[data-testid='like']", "[aria-label*='Like']"]
+                comment_selectors = ["[data-testid='reply']", "[aria-label*='Reply']"]
+                share_selectors = ["[data-testid='retweet']", "[aria-label*='Retweet']"]
+                
+            elif is_tiktok:
+                post_selectors = [".tiktok-1soki6-DivItemContainer", ".tiktok-x6y88p-DivItemContainerV2"]
+                like_selectors = [".tiktok-1kw58wa", "[data-e2e='like-icon']"]
+                comment_selectors = [".tiktok-bvxsci", "[data-e2e='comment-icon']"]
+                share_selectors = [".tiktok-3q85cl", "[data-e2e='share-icon']"]
+                
+            elif is_linkedin:
+                post_selectors = [".feed-shared-update-v2", ".update-components-actor"]
+                like_selectors = ["button.react-button__trigger", "[aria-label*='Like']", "[aria-label*='reaction']"]
+                comment_selectors = ["button.comment-button", "[aria-label*='Comment']"]
+                share_selectors = ["button.share-button", "[aria-label*='Share']"]
+                
+            elif is_youtube:
+                post_selectors = ["ytd-video-renderer", "ytd-compact-video-renderer"]
+                like_selectors = ["button[aria-label*='like']", "ytd-toggle-button-renderer"]
+                comment_selectors = ["#comments", "ytd-comment-renderer"]
+                
+            else:
+                # Generic selectors cho các trang khác
+                post_selectors = ["article", ".post", ".card", ".feed-item", ".stream-item"]
+                like_selectors = ["[aria-label*='Like']", "[aria-label*='like']", ".like-button", ".fav-button"]
+                comment_selectors = ["[aria-label*='Comment']", "[aria-label*='comment']", ".comment-button", ".reply-button"]
+                share_selectors = ["[aria-label*='Share']", "[aria-label*='share']", ".share-button", ".retweet-button"]
+            
+            # Tạo bình luận ngẫu nhiên nếu cần
+            comments_pool = [
+                "Thú vị quá!", "Rất hay!", "Cảm ơn bạn đã chia sẻ", 
+                "Tôi thích điều này", "Thật thú vị!", "Rất tuyệt!",
+                "Tôi cũng đang nghĩ vậy", "Hoàn toàn đồng ý", 
+                "Chia sẻ hay quá", "Cảm ơn thông tin"
+            ]
+            
+            # Mô phỏng các hành vi mạng xã hội cho đến khi hết thời gian
+            while time.time() - start_time < duration:
+                # Chọn hành vi ngẫu nhiên để thực hiện
+                behavior = random.choices(
+                    ['scroll', 'like', 'view_post', 'comment', 'share', 'view_story', 'pause'],
+                    weights=[0.5, 0.15, 0.15, 0.05, 0.05, 0.05, 0.05],  # Scroll là hành vi phổ biến nhất
+                    k=1
+                )[0]
+                
+                if behavior == 'scroll':
+                    # Cuộn xuống feed với tốc độ khác nhau
+                    scroll_amount = random.randint(300, 800)
+                    await target_page.evaluate(f"window.scrollBy(0, {scroll_amount})")
+                    
+                    # Đôi khi tạm dừng để xem nội dung
+                    if random.random() < 0.3:
+                        await asyncio.sleep(random.uniform(1.0, 3.0))
+                    else:
+                        await asyncio.sleep(random.uniform(0.5, 1.5))
+                        
+                elif behavior == 'like':
+                    # Tìm các nút like có thể click
+                    for selector in like_selectors:
+                        try:
+                            like_buttons = await target_page.query_selector_all(selector)
+                            if like_buttons and len(like_buttons) > 0:
+                                # Chọn một nút like ngẫu nhiên từ các nút đầu tiên hiển thị
+                                visible_buttons = []
+                                for button in like_buttons[:10]:
+                                    is_visible = await button.is_visible()
+                                    if is_visible:
+                                        visible_buttons.append(button)
+                                
+                                if visible_buttons:
+                                    # Chỉ thỉnh thoảng like (30% xác suất)
+                                    if random.random() < 0.3:
+                                        random_button = random.choice(visible_buttons)
+                                        await random_button.scroll_into_view_if_needed()
+                                        
+                                        # Di chuyển chuột đến nút like một cách tự nhiên
+                                        box = await random_button.bounding_box()
+                                        if box:
+                                            await self.perform_human_like_mouse_movements(target_page, 
+                                                                                        num_points=3)
+                                            await target_page.mouse.move(
+                                                box['x'] + box['width'] / 2,
+                                                box['y'] + box['height'] / 2
+                                            )
+                                            await asyncio.sleep(random.uniform(0.2, 0.5))
+                                            
+                                            # Click vào nút like
+                                            await target_page.mouse.click(
+                                                box['x'] + box['width'] / 2,
+                                                box['y'] + box['height'] / 2
+                                            )
+                                            
+                                            # Đôi khi xem menu reaction
+                                            if is_facebook and random.random() < 0.2:
+                                                await asyncio.sleep(random.uniform(0.8, 1.5))
+                                                # Chọn một reaction khác
+                                                reactions = await target_page.query_selector_all("[aria-label*='reaction']")
+                                                if reactions and len(reactions) > 0:
+                                                    random_reaction = random.choice(reactions)
+                                                    await random_reaction.click()
+                                            
+                                            await asyncio.sleep(random.uniform(0.5, 1.2))
+                                            break
+                        except Exception as e:
+                            continue
+                            
+                elif behavior == 'view_post':
+                    # Mở một bài đăng ngẫu nhiên để xem chi tiết
+                    for selector in post_selectors:
+                        try:
+                            posts = await target_page.query_selector_all(selector)
+                            if posts and len(posts) > 0:
+                                # Chọn một bài đăng ngẫu nhiên từ các bài đăng có sẵn
+                                visible_posts = []
+                                for post in posts[:10]:
+                                    is_visible = await post.is_visible()
+                                    if is_visible:
+                                        visible_posts.append(post)
+                                
+                                if visible_posts:
+                                    random_post = random.choice(visible_posts)
+                                    await random_post.scroll_into_view_if_needed()
+                                    
+                                    # Đôi khi đọc trước nội dung bài đăng
+                                    if random.random() < 0.7:
+                                        await asyncio.sleep(random.uniform(1.5, 4.0))
+                                    
+                                    # Click vào bài đăng (hoặc một phần tử con của nó)
+                                    try:
+                                        # Tìm một phần tử có thể click trong bài đăng
+                                        clickable_elements = await random_post.query_selector_all("a, [role='link'], [role='button']")
+                                        if clickable_elements and len(clickable_elements) > 0:
+                                            random_element = random.choice(clickable_elements)
+                                            await random_element.click()
+                                        else:
+                                            await random_post.click()
+                                            
+                                        # Đợi bài đăng/trang chi tiết mở ra
+                                        await target_page.wait_for_load_state('networkidle')
+                                        
+                                        # Mô phỏng đọc nội dung bài đăng
+                                        await self.simulate_reading_behavior(target_page, 
+                                                                        min_read_time=8, 
+                                                                        max_read_time=20)
+                                        
+                                        # Tương tác trong bài đăng
+                                        if random.random() < 0.3:
+                                            # Có thể like hoặc comment trong bài đăng chi tiết
+                                            if random.random() < 0.7:
+                                                like_in_detail = await target_page.query_selector_all(like_selectors[0])
+                                                if like_in_detail and len(like_in_detail) > 0:
+                                                    await like_in_detail[0].click()
+                                                    await asyncio.sleep(random.uniform(0.5, 1.0))
+                                        
+                                        # Quay lại trang chính
+                                        await target_page.go_back()
+                                        await target_page.wait_for_load_state('networkidle')
+                                    except Exception as e:
+                                        # Bỏ qua lỗi và tiếp tục
+                                        continue
+                                    
+                                    break
+                        except Exception as e:
+                            continue
+                            
+                elif behavior == 'comment':
+                    # Chỉ comment với xác suất thấp (để tránh spam)
+                    if random.random() < 0.15:
+                        for selector in comment_selectors:
+                            try:
+                                comment_buttons = await target_page.query_selector_all(selector)
+                                if comment_buttons and len(comment_buttons) > 0:
+                                    # Chọn một comment button ngẫu nhiên
+                                    visible_buttons = []
+                                    for button in comment_buttons[:10]:
+                                        is_visible = await button.is_visible()
+                                        if is_visible:
+                                            visible_buttons.append(button)
+                                    
+                                    if visible_buttons:
+                                        random_button = random.choice(visible_buttons)
+                                        await random_button.scroll_into_view_if_needed()
+                                        await random_button.click()
+                                        
+                                        # Đợi form comment xuất hiện
+                                        await asyncio.sleep(random.uniform(0.8, 1.5))
+                                        
+                                        # Tìm ô nhập comment
+                                        comment_input_selectors = [
+                                            "textarea", 
+                                            "[contenteditable='true']", 
+                                            "[aria-label*='comment']", 
+                                            "[aria-label*='Write']",
+                                            "[aria-label*='viết']",
+                                            "[placeholder*='comment']",
+                                            "[placeholder*='bình luận']"
+                                        ]
+                                        
+                                        for input_selector in comment_input_selectors:
+                                            comment_input = await target_page.query_selector(input_selector)
+                                            if comment_input:
+                                                # Chọn một bình luận ngẫu nhiên
+                                                comment_text = random.choice(comments_pool)
+                                                
+                                                # Nhập bình luận như người dùng thật
+                                                await comment_input.click()
+                                                await asyncio.sleep(random.uniform(0.3, 0.7))
+                                                
+                                                # Nhập từng ký tự với tốc độ khác nhau
+                                                for i, char in enumerate(comment_text):
+                                                    # Tạo độ trễ ngẫu nhiên giữa các ký tự
+                                                    if i > 0:
+                                                        # Tạo độ trễ dài hơn ở giữa các từ
+                                                        if comment_text[i-1] == ' ':
+                                                            await asyncio.sleep(random.uniform(0.3, 0.7))
+                                                        else:
+                                                            typing_speed = random.normalvariate(0.1, 0.05)
+                                                            await asyncio.sleep(max(0.05, min(0.3, typing_speed)))
+                                                    
+                                                    # Đôi khi gõ sai và sửa lại
+                                                    if random.random() < 0.05 and char.isalpha():
+                                                        typo_char = random.choice('abcdefghijklmnopqrstuvwxyz')
+                                                        await target_page.keyboard.type(typo_char)
+                                                        await asyncio.sleep(random.uniform(0.1, 0.3))
+                                                        await target_page.keyboard.press('Backspace')
+                                                        await asyncio.sleep(random.uniform(0.1, 0.2))
+                                                    
+                                                    # Gõ ký tự
+                                                    await target_page.keyboard.type(char)
+                                                
+                                                # Đôi khi đọc lại bình luận trước khi đăng
+                                                if random.random() < 0.3:
+                                                    await asyncio.sleep(random.uniform(1.0, 2.0))
+                                                
+                                                # Nhấn Enter để gửi
+                                                await asyncio.sleep(random.uniform(0.3, 0.8))
+                                                await target_page.keyboard.press('Enter')
+                                                
+                                                # Đợi bình luận được gửi đi
+                                                await asyncio.sleep(random.uniform(1.0, 2.0))
+                                                break
+                                        
+                                        break
+                            except Exception as e:
+                                continue
+                                
+                elif behavior == 'share':
+                    # Chỉ share với xác suất thấp
+                    if random.random() < 0.1 and share_selectors:
+                        for selector in share_selectors:
+                            try:
+                                share_buttons = await target_page.query_selector_all(selector)
+                                if share_buttons and len(share_buttons) > 0:
+                                    # Chọn một nút share ngẫu nhiên
+                                    visible_buttons = []
+                                    for button in share_buttons[:10]:
+                                        is_visible = await button.is_visible()
+                                        if is_visible:
+                                            visible_buttons.append(button)
+                                    
+                                    if visible_buttons:
+                                        random_button = random.choice(visible_buttons)
+                                        await random_button.scroll_into_view_if_needed()
+                                        await random_button.click()
+                                        
+                                        # Đợi dialog share hiện ra
+                                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                                        
+                                        if is_facebook:
+                                            # Trên Facebook, nhấp vào nút "Chia sẻ ngay"
+                                            share_now_button = await target_page.query_selector(
+                                                "[aria-label*='Share Now']"
+                                            )
+                                            if share_now_button:
+                                                await share_now_button.click()
+                                                await asyncio.sleep(random.uniform(1.0, 2.0))
+                                        elif is_twitter:
+                                            # Trên Twitter, có thể thêm nội dung trước khi retweet
+                                            retweet_button = await target_page.query_selector(
+                                                "[data-testid='retweetConfirm']"
+                                            )
+                                            if retweet_button:
+                                                await retweet_button.click()
+                                                await asyncio.sleep(random.uniform(1.0, 2.0))
+                                        else:
+                                            # Đối với các mạng xã hội khác, thường có nút đóng
+                                            close_button = await target_page.query_selector(
+                                                "[aria-label='Close'], .close-button, button.cancel"
+                                            )
+                                            if close_button:
+                                                await close_button.click()
+                                        
+                                        break
+                            except Exception as e:
+                                continue
+                                
+                elif behavior == 'view_story':
+                    # Xem stories nếu có (phổ biến trên Facebook, Instagram)
+                    if story_selectors and (is_facebook or is_instagram):
+                        for selector in story_selectors:
+                            try:
+                                story_buttons = await target_page.query_selector_all(selector)
+                                if story_buttons and len(story_buttons) > 0:
+                                    visible_stories = []
+                                    for story in story_buttons[:10]:
+                                        is_visible = await story.is_visible()
+                                        if is_visible:
+                                            visible_stories.append(story)
+                                    
+                                    if visible_stories:
+                                        # Chọn một story ngẫu nhiên
+                                        random_story = random.choice(visible_stories)
+                                        await random_story.scroll_into_view_if_needed()
+                                        await random_story.click()
+                                        
+                                        # Đợi story load
+                                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                                        
+                                        # Mô phỏng xem nhiều stories liên tiếp
+                                        num_stories = random.randint(1, 5)
+                                        for _ in range(num_stories):
+                                            # Xem mỗi story từ 2-5 giây
+                                            await asyncio.sleep(random.uniform(2.0, 5.0))
+                                            
+                                            # Đôi khi phản ứng với story
+                                            if random.random() < 0.2:
+                                                # Tìm nút reaction trên story
+                                                reaction_buttons = await target_page.query_selector_all(
+                                                    "[aria-label*='React'], [aria-label*='reaction']"
+                                                )
+                                                if reaction_buttons and len(reaction_buttons) > 0:
+                                                    await random.choice(reaction_buttons).click()
+                                                    await asyncio.sleep(random.uniform(0.5, 1.0))
+                                            
+                                            # Click để chuyển sang story tiếp theo
+                                            await target_page.mouse.click(
+                                                viewport['width'] * 0.9, 
+                                                viewport['height'] * 0.5
+                                            )
+                                        
+                                        # Đóng stories
+                                        if random.random() < 0.7:
+                                            # Thường đóng bằng nút đóng
+                                            close_buttons = await target_page.query_selector_all(
+                                                "[aria-label='Close'], .close-button, [aria-label*='Đóng']"
+                                            )
+                                            if close_buttons and len(close_buttons) > 0:
+                                                await random.choice(close_buttons).click()
+                                            else:
+                                                # Nhấn Escape để đóng
+                                                await target_page.keyboard.press('Escape')
+                                        
+                                        await asyncio.sleep(random.uniform(1.0, 2.0))
+                                        break
+                            except Exception as e:
+                                continue
+                                    
+                elif behavior == 'pause':
+                    # Mô phỏng tạm dừng để đọc nội dung
+                    pause_time = random.uniform(2.0, 5.0)
+                    await asyncio.sleep(pause_time)
+                    
+                    # Mô phỏng di chuyển mắt (di chuyển chuột nhẹ nhàng)
+                    try:
+                        current_pos = await target_page.evaluate("""
+                            () => ({ x: window.innerWidth/2, y: window.innerHeight/2 })
+                        """)
+                        
+                        current_x = current_pos['x']
+                        current_y = current_pos['y']
+                        
+                        # Di chuyển chuột nhẹ nhàng như đang đọc
+                        for _ in range(3):
+                            offset_x = random.uniform(-50, 50)
+                            offset_y = random.uniform(-30, 30)
+                            await target_page.mouse.move(
+                                current_x + offset_x,
+                                current_y + offset_y
+                            )
+                            await asyncio.sleep(random.uniform(0.3, 0.7))
+                    except Exception as e:
+                        pass
+            
+            return True
+        
+        except Exception as e:
+            print(f"Error in simulate_social_media_behavior: {e}")
+            traceback.print_exc()
+            return False
+    
     async def create_stealth_context(self):
         """Tạo browser context với các thiết lập tránh phát hiện bot"""
         # Đóng context hiện tại nếu có
@@ -2148,13 +3564,9 @@ class PlaywrightAPI:
         
         # 5. Thiết lập headers trình duyệt thực
         await target_page.set_extra_http_headers({
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
             "Accept-Encoding": "gzip, deflate, br",
-            "Sec-Ch-Ua": '"Chromium";v="122", "Google Chrome";v="122", "Not(A:Brand";v="24"',
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Ch-Ua-Platform": '"macOS"',
             "Upgrade-Insecure-Requests": "1",
             "Sec-Fetch-Site": "none",
             "Sec-Fetch-Mode": "navigate", 
