@@ -153,6 +153,7 @@ class Main:
 
         self.status[profile_name] = ("Connecting...", "yellow")
         browser = await self._setup_browser(remote_debug)
+        self.status[profile_name] = ("Connected", "yellow")
         
         try:
             while retries <= config["time_retry"]:

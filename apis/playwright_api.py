@@ -30,7 +30,7 @@ class PlaywrightAPI:
                 debug_url = f"http://{debug_url}"
                 
             self.browser = await self.playwright.chromium.connect_over_cdp(
-                 debug_url,
+                debug_url,
                 timeout=30000
             )
             
@@ -86,7 +86,6 @@ class PlaywrightAPI:
         
     async def open_url(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 40000, wait_until: Literal['commit', 'domcontentloaded', 'load', 'networkidle'] = "load"):
         target_page: AsyncPage = page if page else self.page
-        self.add_browser_fingerprint_evasions()
         await target_page.goto(url, wait_until=wait_until, timeout=timeout)
         
     async def reload(self, page: Optional[AsyncPage] = None):
@@ -2477,302 +2476,290 @@ class PlaywrightAPI:
             level: Mức độ ngụy trang ("basic", "standard", "high", "extreme")
         """
         # Script cơ bản - chỉ vô hiệu hóa webdriver
-        basic_script = """
-        () => {
-            // Ghi đè navigator.webdriver
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => false
-            });
-        }
-        """
-        
-        # Script tiêu chuẩn - thêm một số thuộc tính phổ biến
-        standard_script = """
-        () => {
-            // Cơ bản + vô hiệu hóa các thuộc tính tiêu chuẩn
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => false
-            });
-            
-            // Thêm plugins giả
-            Object.defineProperty(navigator, 'plugins', {
-                get: () => {
-                    const plugins = [
-                        { name: 'PDF Viewer', filename: 'internal-pdf-viewer' },
-                        { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer' },
-                        { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer' },
-                        { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer' },
-                        { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer' }
-                    ];
-                    plugins.__proto__ = PluginArray.prototype;
-                    return plugins;
-                }
-            });
-            
-            // Thêm ngôn ngữ
-            Object.defineProperty(navigator, 'languages', {
-                get: () => ['en-US', 'en']
-            });
-            
-            // Ghi đè permissions.query
-            const originalQuery = window.navigator.permissions.query;
-            window.navigator.permissions.query = (parameters) => (
-                parameters.name === 'notifications' ?
-                    Promise.resolve({ state: Notification.permission }) :
-                    originalQuery(parameters)
-            );
-        }
-        """
-        
-        # Script cao cấp - thêm các kỹ thuật chống fingerprinting
-        high_script = """
-        () => {
-            // --- Basic Evasions ---
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => false
-            });
-            
-            // --- Plugin & Browser Features ---
-            Object.defineProperty(navigator, 'plugins', {
-                get: () => {
-                    const plugins = [
-                        {
-                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
-                            name: 'PDF Viewer',
-                            description: 'Portable Document Format',
-                            filename: 'internal-pdf-viewer'
-                        },
-                        {
-                            0: {type: 'application/x-shockwave-flash', suffixes: 'swf', description: 'Shockwave Flash'},
-                            name: 'Shockwave Flash',
-                            description: 'Shockwave Flash 32.0 r0',
-                            filename: 'pepflashplayer.dll'
-                        }
-                    ];
-                    plugins.__proto__ = PluginArray.prototype;
-                    return plugins;
-                }
-            });
-            
-            Object.defineProperty(navigator, 'languages', {
-                get: () => ['en-US', 'en']
-            });
-            
-            // --- Canvas & WebGL Fingerprinting ---
-            // Canvas fingerprinting
-            const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
-            HTMLCanvasElement.prototype.toDataURL = function(type) {
-                if (type === 'image/png' && this.width === 16 && this.height === 16) {
-                    // Thêm nhiễu nhỏ vào kết quả canvas fingerprinting
-                    const data = originalToDataURL.call(this, type);
-                    return data.substring(0, data.length - 8) + 
-                        String.fromCharCode(
-                            Math.floor(Math.random() * 16).toString(16) +
-                            Math.floor(Math.random() * 16).toString(16) +
-                            Math.floor(Math.random() * 16).toString(16) +
-                            Math.floor(Math.random() * 16).toString(16)
-                        );
-                }
-                return originalToDataURL.call(this, type);
-            };
-            
-            // WebGL fingerprinting
-            const getParameter = WebGLRenderingContext.prototype.getParameter;
-            WebGLRenderingContext.prototype.getParameter = function(parameter) {
-                // UNMASKED_VENDOR_WEBGL or UNMASKED_RENDERER_WEBGL
-                if (parameter === 37445) {
-                    return 'Intel Inc.';
-                } else if (parameter === 37446) {
-                    return 'Intel Iris Pro OpenGL Engine';
-                }
-                return getParameter.call(this, parameter);
-            };
-            
-            // --- Media Devices ---
-            if (window.navigator.mediaDevices && window.navigator.mediaDevices.enumerateDevices) {
-                const originalEnumerateDevices = window.navigator.mediaDevices.enumerateDevices;
-                window.navigator.mediaDevices.enumerateDevices = async () => {
-                    const devices = await originalEnumerateDevices.call(window.navigator.mediaDevices);
-                    if (!devices || devices.length === 0) {
-                        return [
-                            {
-                                deviceId: 'default',
-                                kind: 'audioinput',
-                                label: 'Default Audio Device',
-                                groupId: 'default'
-                            },
-                            {
-                                deviceId: 'default',
-                                kind: 'videoinput',
-                                label: 'Default Video Device',
-                                groupId: 'default'
-                            }
-                        ];
-                    }
-                    return devices;
-                };
-            }
-            
-            // --- Permission Query ---
-            const originalQuery = window.navigator.permissions.query;
-            window.navigator.permissions.query = (parameters) => (
-                parameters.name === 'notifications' ?
-                    Promise.resolve({ state: Notification.permission }) :
-                    originalQuery(parameters)
-            );
-            
-            // --- User Agent Data ---
-            if (navigator.userAgentData) {
-                Object.defineProperty(navigator, 'userAgentData', {
-                    get: () => ({
-                        brands: [
-                            {brand: 'Chromium', version: '112'},
-                            {brand: 'Google Chrome', version: '112'},
-                            {brand: 'Not:A-Brand', version: '99'}
-                        ],
-                        mobile: false,
-                        platform: 'macOS'
-                    })
+        try:
+            basic_script = """
+            () => {
+                // Ghi đè navigator.webdriver
+                Object.defineProperty(navigator, 'webdriver', {
+                    get: () => false
                 });
             }
-        }
-        """
-        
-        # Script cực cao - ngụy trang hoàn toàn + chống phân tích hành vi
-        extreme_script = """
-        () => {
-            // Bao gồm tất cả từ high_script
+            """
             
-            // --- Additional Protections ---
-            
-            // Chống phát hiện Automation framework
-            window.navigator.chrome = { runtime: {} };
-            window.chrome = { runtime: {} };
-            
-            // Thêm thuộc tính spoof để giấu bot
-            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
-            Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
-            Object.defineProperty(navigator, 'maxTouchPoints', {get: () => 5});
-            
-            // Bot-detection counter measures
-            Object.defineProperty(navigator, 'connection', {
-                get: () => ({
-                    effectiveType: '4g',
-                    rtt: 50,
-                    downlink: 10.0,
-                    saveData: false
-                })
-            });
-            
-            // Thêm thuộc tính window.chrome cần thiết
-            window.chrome = {
-                app: {
-                    InstallState: {
-                        DISABLED: 'disabled',
-                        INSTALLED: 'installed',
-                        NOT_INSTALLED: 'not_installed'
-                    },
-                    RunningState: {
-                        CANNOT_RUN: 'cannot_run',
-                        READY_TO_RUN: 'ready_to_run',
-                        RUNNING: 'running'
-                    },
-                    getDetails: function() {},
-                    getIsInstalled: function() {},
-                    installState: function() { 
-                        return window.chrome.app.InstallState.INSTALLED;
-                    },
-                    isInstalled: false,
-                    runningState: function() {
-                        return window.chrome.app.RunningState.READY_TO_RUN;
+            # Script tiêu chuẩn - thêm một số thuộc tính phổ biến
+            standard_script = """
+            () => {
+                // Cơ bản + vô hiệu hóa các thuộc tính tiêu chuẩn
+                Object.defineProperty(navigator, 'webdriver', {
+                    get: () => false
+                });
+                
+                // Thêm plugins giả
+                Object.defineProperty(navigator, 'plugins', {
+                    get: () => {
+                        const plugins = [
+                            { name: 'PDF Viewer', filename: 'internal-pdf-viewer' },
+                            { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer' },
+                            { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer' },
+                            { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer' },
+                            { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer' }
+                        ];
+                        plugins.__proto__ = PluginArray.prototype;
+                        return plugins;
                     }
-                },
-                runtime: {
-                    OnInstalledReason: {
-                        CHROME_UPDATE: 'chrome_update',
-                        INSTALL: 'install',
-                        SHARED_MODULE_UPDATE: 'shared_module_update',
-                        UPDATE: 'update'
-                    },
-                    OnRestartRequiredReason: {
-                        APP_UPDATE: 'app_update',
-                        OS_UPDATE: 'os_update',
-                        PERIODIC: 'periodic'
-                    },
-                    PlatformArch: {
-                        ARM: 'arm',
-                        ARM64: 'arm64',
-                        MIPS: 'mips',
-                        MIPS64: 'mips64',
-                        X86_32: 'x86-32',
-                        X86_64: 'x86-64'
-                    },
-                    PlatformNaclArch: {
-                        ARM: 'arm',
-                        MIPS: 'mips',
-                        MIPS64: 'mips64',
-                        X86_32: 'x86-32',
-                        X86_64: 'x86-64'
-                    },
-                    PlatformOs: {
-                        ANDROID: 'android',
-                        CROS: 'cros',
-                        LINUX: 'linux',
-                        MAC: 'mac',
-                        OPENBSD: 'openbsd',
-                        WIN: 'win'
-                    },
-                    RequestUpdateCheckStatus: {
-                        NO_UPDATE: 'no_update',
-                        THROTTLED: 'throttled',
-                        UPDATE_AVAILABLE: 'update_available'
+                });
+                
+                // Thêm ngôn ngữ
+                Object.defineProperty(navigator, 'languages', {
+                    get: () => ['en-US', 'en']
+                });
+                
+                // Ghi đè permissions.query
+                const originalQuery = window.navigator.permissions.query;
+                window.navigator.permissions.query = (parameters) => (
+                    parameters.name === 'notifications' ?
+                        Promise.resolve({ state: Notification.permission }) :
+                        originalQuery(parameters)
+                );
+            }
+            """
+            
+            # Script cao cấp - thêm các kỹ thuật chống fingerprinting
+            high_script = """
+            () => {
+                // --- Basic Evasions ---
+                Object.defineProperty(navigator, 'webdriver', {
+                    get: () => false
+                });
+                
+                // --- Plugin & Browser Features ---
+                Object.defineProperty(navigator, 'plugins', {
+                    get: () => {
+                        const plugins = [
+                            {
+                                0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                                name: 'PDF Viewer',
+                                description: 'Portable Document Format',
+                                filename: 'internal-pdf-viewer'
+                            },
+                            {
+                                0: {type: 'application/x-shockwave-flash', suffixes: 'swf', description: 'Shockwave Flash'},
+                                name: 'Shockwave Flash',
+                                description: 'Shockwave Flash 32.0 r0',
+                                filename: 'pepflashplayer.dll'
+                            }
+                        ];
+                        plugins.__proto__ = PluginArray.prototype;
+                        return plugins;
                     }
+                });
+                
+                Object.defineProperty(navigator, 'languages', {
+                    get: () => ['en-US', 'en']
+                });
+                
+                // --- Canvas & WebGL Fingerprinting ---
+                // Canvas fingerprinting
+                const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+                HTMLCanvasElement.prototype.toDataURL = function(type) {
+                    if (type === 'image/png' && this.width === 16 && this.height === 16) {
+                        // Thêm nhiễu nhỏ vào kết quả canvas fingerprinting
+                        const data = originalToDataURL.call(this, type);
+                        return data.substring(0, data.length - 8) + 
+                            String.fromCharCode(
+                                Math.floor(Math.random() * 16).toString(16) +
+                                Math.floor(Math.random() * 16).toString(16) +
+                                Math.floor(Math.random() * 16).toString(16) +
+                                Math.floor(Math.random() * 16).toString(16)
+                            );
+                    }
+                    return originalToDataURL.call(this, type);
+                };
+                
+                // WebGL fingerprinting
+                const getParameter = WebGLRenderingContext.prototype.getParameter;
+                WebGLRenderingContext.prototype.getParameter = function(parameter) {
+                    // UNMASKED_VENDOR_WEBGL or UNMASKED_RENDERER_WEBGL
+                    if (parameter === 37445) {
+                        return 'Intel Inc.';
+                    } else if (parameter === 37446) {
+                        return 'Intel Iris Pro OpenGL Engine';
+                    }
+                    return getParameter.call(this, parameter);
+                };
+                
+                // --- Media Devices ---
+                if (window.navigator.mediaDevices && window.navigator.mediaDevices.enumerateDevices) {
+                    const originalEnumerateDevices = window.navigator.mediaDevices.enumerateDevices;
+                    window.navigator.mediaDevices.enumerateDevices = async () => {
+                        const devices = await originalEnumerateDevices.call(window.navigator.mediaDevices);
+                        if (!devices || devices.length === 0) {
+                            return [
+                                {
+                                    deviceId: 'default',
+                                    kind: 'audioinput',
+                                    label: 'Default Audio Device',
+                                    groupId: 'default'
+                                },
+                                {
+                                    deviceId: 'default',
+                                    kind: 'videoinput',
+                                    label: 'Default Video Device',
+                                    groupId: 'default'
+                                }
+                            ];
+                        }
+                        return devices;
+                    };
                 }
-            };
+                
+                // --- Permission Query ---
+                const originalQuery = window.navigator.permissions.query;
+                window.navigator.permissions.query = (parameters) => (
+                    parameters.name === 'notifications' ?
+                        Promise.resolve({ state: Notification.permission }) :
+                        originalQuery(parameters)
+                );
+            }
+            """
             
-            // Chống phát hiện timing attack
-            const originalPerformanceNow = window.performance.now;
-            window.performance.now = function() {
-                const result = originalPerformanceNow.call(window.performance);
-                // Thêm nhiễu để tránh timing attack
-                return result + (Math.random() * 0.01);
-            };
-            
-            // Chống theo dõi chuyển động chuột quá chính xác
-            const originalMouseMove = MouseEvent.prototype.movementX;
-            Object.defineProperty(MouseEvent.prototype, 'movementX', {
-                get: function() {
-                    const value = originalMouseMove ? originalMouseMove.call(this) : 0;
-                    return value + (Math.random() > 0.9 ? Math.random() * 2 - 1 : 0);
-                }
-            });
-            
-            // Chống phát hiện qua AudioContext
-            if (window.AudioContext) {
-                const originalGetChannelData = AudioBuffer.prototype.getChannelData;
-                AudioBuffer.prototype.getChannelData = function() {
-                    const results = originalGetChannelData.apply(this, arguments);
-                    // Chỉ sửa 0.1% mẫu âm thanh để không ảnh hưởng đến chất lượng
-                    if (Math.random() < 0.0001) {
-                        results[Math.floor(Math.random() * results.length)] += Math.random() * 0.0001;
+            # Script cực cao - ngụy trang hoàn toàn + chống phân tích hành vi
+            extreme_script = """
+            () => {
+                // Bao gồm tất cả từ high_script
+                
+                // --- Additional Protections ---
+                
+                // Chống phát hiện Automation framework
+                window.navigator.chrome = { runtime: {} };
+                window.chrome = { runtime: {} };
+                
+                // Thêm thuộc tính spoof để giấu bot
+                Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
+                Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
+                Object.defineProperty(navigator, 'maxTouchPoints', {get: () => 5});
+                
+                // Bot-detection counter measures
+                Object.defineProperty(navigator, 'connection', {
+                    get: () => ({
+                        effectiveType: '4g',
+                        rtt: 50,
+                        downlink: 10.0,
+                        saveData: false
+                    })
+                });
+                
+                // Thêm thuộc tính window.chrome cần thiết
+                window.chrome = {
+                    app: {
+                        InstallState: {
+                            DISABLED: 'disabled',
+                            INSTALLED: 'installed',
+                            NOT_INSTALLED: 'not_installed'
+                        },
+                        RunningState: {
+                            CANNOT_RUN: 'cannot_run',
+                            READY_TO_RUN: 'ready_to_run',
+                            RUNNING: 'running'
+                        },
+                        getDetails: function() {},
+                        getIsInstalled: function() {},
+                        installState: function() { 
+                            return window.chrome.app.InstallState.INSTALLED;
+                        },
+                        isInstalled: false,
+                        runningState: function() {
+                            return window.chrome.app.RunningState.READY_TO_RUN;
+                        }
+                    },
+                    runtime: {
+                        OnInstalledReason: {
+                            CHROME_UPDATE: 'chrome_update',
+                            INSTALL: 'install',
+                            SHARED_MODULE_UPDATE: 'shared_module_update',
+                            UPDATE: 'update'
+                        },
+                        OnRestartRequiredReason: {
+                            APP_UPDATE: 'app_update',
+                            OS_UPDATE: 'os_update',
+                            PERIODIC: 'periodic'
+                        },
+                        PlatformArch: {
+                            ARM: 'arm',
+                            ARM64: 'arm64',
+                            MIPS: 'mips',
+                            MIPS64: 'mips64',
+                            X86_32: 'x86-32',
+                            X86_64: 'x86-64'
+                        },
+                        PlatformNaclArch: {
+                            ARM: 'arm',
+                            MIPS: 'mips',
+                            MIPS64: 'mips64',
+                            X86_32: 'x86-32',
+                            X86_64: 'x86-64'
+                        },
+                        PlatformOs: {
+                            ANDROID: 'android',
+                            CROS: 'cros',
+                            LINUX: 'linux',
+                            MAC: 'mac',
+                            OPENBSD: 'openbsd',
+                            WIN: 'win'
+                        },
+                        RequestUpdateCheckStatus: {
+                            NO_UPDATE: 'no_update',
+                            THROTTLED: 'throttled',
+                            UPDATE_AVAILABLE: 'update_available'
+                        }
                     }
-                    return results;
+                };
+                
+                // Chống phát hiện timing attack
+                const originalPerformanceNow = window.performance.now;
+                window.performance.now = function() {
+                    const result = originalPerformanceNow.call(window.performance);
+                    // Thêm nhiễu để tránh timing attack
+                    return result + (Math.random() * 0.01);
+                };
+                
+                // Chống theo dõi chuyển động chuột quá chính xác
+                const originalMouseMove = MouseEvent.prototype.movementX;
+                Object.defineProperty(MouseEvent.prototype, 'movementX', {
+                    get: function() {
+                        const value = originalMouseMove ? originalMouseMove.call(this) : 0;
+                        return value + (Math.random() > 0.9 ? Math.random() * 2 - 1 : 0);
+                    }
+                });
+                
+                // Chống phát hiện qua AudioContext
+                if (window.AudioContext) {
+                    const originalGetChannelData = AudioBuffer.prototype.getChannelData;
+                    AudioBuffer.prototype.getChannelData = function() {
+                        const results = originalGetChannelData.apply(this, arguments);
+                        // Chỉ sửa 0.1% mẫu âm thanh để không ảnh hưởng đến chất lượng
+                        if (Math.random() < 0.0001) {
+                            results[Math.floor(Math.random() * results.length)] += Math.random() * 0.0001;
+                        }
+                        return results;
+                    }
                 }
             }
-        }
-        """
-        
-        # Chọn script phù hợp dựa trên level
-        script_to_use = basic_script
-        if level == "standard":
-            script_to_use = standard_script
-        elif level == "high":
-            script_to_use = high_script
-        elif level == "extreme":
-            script_to_use = extreme_script
-        
-        # Thực thi script cho tất cả các trang mới
-        await self.context.add_init_script(script_to_use) 
+            """
+            
+            # Chọn script phù hợp dựa trên level
+            script_to_use = basic_script
+            if level == "standard":
+                script_to_use = standard_script
+            elif level == "high":
+                script_to_use = high_script
+            elif level == "extreme":
+                script_to_use = extreme_script
+            
+            # Thực thi script cho tất cả các trang mới
+            await self.context.add_init_script(script_to_use) 
+        except Exception as e:
+            print(f"Error in add_browser_fingerprint_evasions: {e}")
         
     async def bypass_vercel_security_checkpoint(self, url: str, page: Optional[AsyncPage] = None, 
                                          max_attempts: int = 3, timeout: int = 60000):
@@ -2977,7 +2964,7 @@ class PlaywrightAPI:
         }
         """)
         
-    async def bypass_perimeterx(self, url: str):
+    async def bypass_perimeterx(self, url: str, timeout: int = 30000):
         """
         PerimeterX (HUMAN Security)
         Hệ thống bảo mật cao cấp sử dụng AI để phát hiện bot.
@@ -3081,7 +3068,7 @@ class PlaywrightAPI:
         
         return False
     
-    async def bypass_akamai(self, url: str, page: Optional[AsyncPage] = None):
+    async def bypass_akamai(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         Bypass Akamai Bot Manager
         Sử dụng kết hợp nhiều kỹ thuật phân tích hành vi và fingerprint.
@@ -3161,7 +3148,7 @@ class PlaywrightAPI:
         else:
             return False
     
-    async def bypass_datadome(self, url: str, page: Optional[AsyncPage] = None):
+    async def bypass_datadome(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         DataDome
         Một trong những hệ thống phát hiện bot mới và hiệu quả nhất.
@@ -3283,7 +3270,7 @@ class PlaywrightAPI:
         
         return True
         
-    async def bypass_imperva(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 60000):
+    async def bypass_imperva(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         Bypass Imperva/Incapsula bot protection
         
@@ -3368,12 +3355,13 @@ class PlaywrightAPI:
             document.cookie = "_ss_uid=" + Math.random().toString(36).substring(2) + Date.now() + "; path=/";
         }
         """)
+        await target_page.goto(url, timeout=timeout)
         
         if await self.element_exists("[id*='ss-captcha']", timeout=5000):
             pass
         return True    
         
-    async def bypass_threatmetrix(self, url: str, page: Optional[AsyncPage] = None):
+    async def bypass_threatmetrix(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         Bypass ThreatMetrix (LexisNexis) protection
         
@@ -3409,10 +3397,10 @@ class PlaywrightAPI:
         }
         """)
         
-        await target_page.goto(url)
+        await target_page.goto(url, timeout=timeout)
         return True    
         
-    async def bypass_arkose_labs(self, url: str, page: Optional[AsyncPage] = None):
+    async def bypass_arkose_labs(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         Xử lý Arkose Labs (FunCaptcha)
         
@@ -3422,7 +3410,7 @@ class PlaywrightAPI:
         """
         target_page = page if page else self.page
         
-        await target_page.goto(url)
+        await target_page.goto(url, timeout=timeout)
         
         # Kiểm tra xem có FunCaptcha không
         if await self.element_exists("iframe[src*='arkoselabs']", timeout=5000) or \
@@ -3438,7 +3426,7 @@ class PlaywrightAPI:
         
         return True    
         
-    async def bypass_botd(self, url: str, page: Optional[AsyncPage] = None):
+    async def bypass_botd(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
         """
         Bypass BotD/FingerprintJS protection
         
@@ -3475,10 +3463,10 @@ class PlaywrightAPI:
         }
         """)
         
-        await target_page.goto(url)
+        await target_page.goto(url, timeout=timeout)
         return True    
         
-    async def bypass_all_protections(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 60000) -> bool:
+    async def bypass_all_protections(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000) -> bool:
         """
         Giải pháp tổng hợp để bypass nhiều hệ thống bảo vệ bot cùng lúc
         
@@ -3627,7 +3615,7 @@ class PlaywrightAPI:
                 'detector': lambda: self.element_exists("text=Security Check", timeout=3000) or 
                                 self.element_exists("text=Vercel Security", timeout=3000) or
                                 self.element_exists("[data-testid='security-checkpoint']", timeout=3000),
-                'bypass': lambda: self.bypass_vercel_security_checkpoint(url, page=target_page)
+                'bypass': lambda: self.bypass_vercel_security_checkpoint(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'Cloudflare',
@@ -3639,46 +3627,46 @@ class PlaywrightAPI:
                 'name': 'PerimeterX/HUMAN',
                 'detector': lambda: self.element_exists('text=/Access Denied|Security Challenge|Please wait/i', timeout=3000) or
                                 self.element_exists('[id^="px-captcha"]', timeout=3000),
-                'bypass': lambda: self.bypass_perimeterx(url)
+                'bypass': lambda: self.bypass_perimeterx(url, timeout=3000)
             },
             {
                 'name': 'Arkose Labs (FunCaptcha)',
                 'detector': lambda: self.element_exists("iframe[src*='arkose']", timeout=3000) or
                                 self.element_exists("iframe[src*='funcaptcha']", timeout=3000),
-                'bypass': lambda: self.bypass_arkose_labs(url, page=target_page)
+                'bypass': lambda: self.bypass_arkose_labs(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'DataDome',
                 'detector': lambda: self.element_exists('iframe[src*="datadome"]', timeout=3000),
-                'bypass': lambda: self.bypass_datadome(url, page=target_page)
+                'bypass': lambda: self.bypass_datadome(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'Imperva/Incapsula',
                 'detector': lambda: self.element_exists("div[class*='PerimeterX'] iframe", timeout=3000) or
                                 self.element_exists("iframe[src*='incap']", timeout=3000) or
                                 self.element_exists('meta[name="robots"][content*="noindex"]', timeout=3000),
-                'bypass': lambda: self.bypass_imperva(url, page=target_page)
+                'bypass': lambda: self.bypass_imperva(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'Akamai Bot Manager',
                 'detector': lambda: self.run_js("!!document.cookie.match(/_abck=/)", page=target_page),
-                'bypass': lambda: self.bypass_akamai(url, page=target_page)
+                'bypass': lambda: self.bypass_akamai(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'ShieldSquare/Radware',
                 'detector': lambda: self.element_exists("[id*='ss-captcha']", timeout=3000) or
                                 self.run_js("!!document.cookie.match(/_ss_/)", page=target_page),
-                'bypass': lambda: self.bypass_shieldsquare(url, page=target_page)
+                'bypass': lambda: self.bypass_shieldsquare(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'ThreatMetrix',
                 'detector': lambda: self.run_js("!!(window.tmx || document.querySelector('script[src*=\"tmx\"]'))", page=target_page),
-                'bypass': lambda: self.bypass_threatmetrix(url, page=target_page)
+                'bypass': lambda: self.bypass_threatmetrix(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'BotD/FingerprintJS',
                 'detector': lambda: self.run_js("!!(window.FingerprintJS || document.querySelector('script[src*=\"fpjs\"]'))", page=target_page),
-                'bypass': lambda: self.bypass_botd(url, page=target_page)
+                'bypass': lambda: self.bypass_botd(url, page=target_page, timeout=3000)
             },
             {
                 'name': 'Google reCAPTCHA',
