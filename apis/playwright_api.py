@@ -563,43 +563,61 @@ class PlaywrightAPI:
         target_page: AsyncPage = page if page else self.page
         return await target_page.evaluate_handle(expression)
     
-    async def copy_to_clipboard(self, text: str, page: Optional[AsyncPage] = None):
+    async def setup_clipboard_monitor(self, page: Optional[AsyncPage] = None):
         """
-        Copy nội dung vào clipboard
+        Thiết lập hook để theo dõi clipboard trên trang web
+        
         Args:
-            text: Nội dung cần copy
             page: Optional specific page
+        
+        Returns:
+            None
         """
         target_page: AsyncPage = page if page else self.page
-        await target_page.evaluate(f"""
-            navigator.clipboard.writeText('{text}').catch(err => {{
-                // Fallback for older browsers
-                const textarea = document.createElement('textarea');
-                textarea.value = '{text}';
-                document.body.appendChild(textarea);
-                textarea.select();
-                document.execCommand('copy');
-                document.body.removeChild(textarea);
-            }});
+        
+        # Thiết lập hook để theo dõi clipboard
+        await target_page.evaluate("""
+            window.lastCopiedText = '';
+            
+            // Lưu navigator.clipboard.writeText gốc
+            if (!window._originalClipboardWriteText) {
+                window._originalClipboardWriteText = navigator.clipboard.writeText;
+            }
+            
+            // Override navigator.clipboard.writeText
+            navigator.clipboard.writeText = function(text) {
+                window.lastCopiedText = text;
+                console.log('Text copied to clipboard:', text);
+                return window._originalClipboardWriteText(text);
+            };
         """)
-
-    async def paste_from_clipboard(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
+        
+    async def copy_to_clipboard(self, text: str = None, page: Optional[AsyncPage] = None):
         """
-        Paste nội dung từ clipboard vào element
+        Copy nội dung vào clipboard hoặc lấy nội dung từ clipboard
+        
         Args:
-            selector: Selector của element
+            text: Nội dung cần copy vào clipboard (None nếu chỉ muốn lấy nội dung hiện tại)
             page: Optional specific page
+        
+        Returns:
+            Văn bản trong clipboard
         """
         target_page: AsyncPage = page if page else self.page
         
-        # Focus vào element
-        await target_page.focus(selector, timeout=timeout)
+        # Đảm bảo hook đã được thiết lập
+        await self.setup_clipboard_monitor(page=target_page)
         
-        # Paste using keyboard shortcut
-        if await target_page.evaluate('navigator.platform').lower().startswith('mac'):
-            await target_page.keyboard.press('Meta+V')
-        else:
-            await target_page.keyboard.press('Control+V')
+        # Nếu có text được truyền vào, thực hiện copy ngay
+        if text:
+            await target_page.evaluate(f"""
+                navigator.clipboard.writeText("{text.replace('"', '\\"')}");
+            """)
+        
+        # Đọc giá trị hiện tại trong clipboard
+        copied_text = await target_page.evaluate("window.lastCopiedText")
+        
+        return copied_text 
         
     async def connect_to_iframe_by_xpath(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000) -> Optional[AsyncPage]:
         """Switch context to an iframe"""
