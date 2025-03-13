@@ -1,4 +1,4 @@
-from playwright.async_api import async_playwright, Page as AsyncPage, ElementHandle
+import random
 import asyncio
 import random
 import os
@@ -6,6 +6,8 @@ import time
 import math
 from urllib.parse import urlparse
 from typing import Optional, Dict, Any, List, Union, Literal, Callable
+
+from playwright.async_api import async_playwright, Page as AsyncPage, ElementHandle
 
 class PlaywrightAPI:
     def __init__(self, ws_endpoint: str):
@@ -37,35 +39,40 @@ class PlaywrightAPI:
             # Lấy context hiện có
             contexts = self.browser.contexts
             if contexts:
-                self.context = contexts[0]
-                # Lấy page đầu tiên đã có
-                pages = self.get_all_pages()
-                if pages:
-                    self.page = pages[0]
-                    return self.page
-                
+                self.context = contexts[0]  # Lấy context đầu tiên
+            
             # Nếu không có context hoặc page nào, tạo mới
             if not self.context:
                 self.context = await self.browser.new_context()
-            self.page = await self.context.new_page()
-            return self.page
             
+            # Lấy page hiện tại hoặc tạo mới nếu cần
+            pages = self.context.pages
+            if pages:
+                self.page = pages[0]
+            else:
+                self.page = await self.context.new_page()
+                
+            await self.add_browser_fingerprint_evasions()
+            
+            return self.page
+                
         except Exception as e:
             await self.quit_all()
-            raise
+            raise e
     
     """Dưới đây là 3 hàm dùng để chạy cùng lúc nhiều auto, không phải để chuyển tab"""
     async def new_page(self) -> AsyncPage:
         """Create and return a new page in the current browser context"""
-        return await self.context.new_page()
+        self.page = await self.context.new_page()
+        return self.page
     
     async def get_page_default(self) -> AsyncPage:
         """Get the default page in the current browser context"""
-        return await self.page
+        return self.page
 
     async def get_all_pages(self) -> List[AsyncPage]:
         """Get all open pages"""
-        return await self.context.pages
+        return self.context.pages
 
     async def switch_page(self, page_index: int):
         """
@@ -85,7 +92,7 @@ class PlaywrightAPI:
         await asyncio.sleep(seconds)
         
     async def open_url(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 40000, wait_until: Literal['commit', 'domcontentloaded', 'load', 'networkidle'] = "load"):
-        target_page: AsyncPage = page if page else self.page
+        target_page: AsyncPage = page if page else self.page            
         await target_page.goto(url, wait_until=wait_until, timeout=timeout)
         
     async def reload(self, page: Optional[AsyncPage] = None):
@@ -97,7 +104,7 @@ class PlaywrightAPI:
         Lấy URL trang hiện tại
         """
         target_page: AsyncPage = page if page else self.page
-        return await target_page.url
+        return target_page.url
         
     async def go_back(self, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
@@ -174,14 +181,225 @@ class PlaywrightAPI:
     async def click(self, selector: str, page: Optional[AsyncPage] = None, button: Literal['left', 'middle', 'right'] = 'left', click_count: int = 1, delay: float = 0.5, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
         await target_page.click(selector, delay=delay, button=button, click_count=click_count, timeout=timeout)
+
+    
+    async def human_click(self, selector: str, page: Optional[AsyncPage] = None, 
+                     randomize_position: bool = True, click_delay: Optional[float] = None,
+                     mouse_tracking: bool = True, timeout: int = 5000):
+        """
+        Thực hiện click như người dùng thực với nhiều hành vi tự nhiên
+        
+        Args:
+            selector: CSS selector của phần tử cần click
+            page: Trang để thực hiện hành vi, mặc định là self.page
+            randomize_position: Có nên click vào vị trí ngẫu nhiên trong phần tử hay không
+            click_delay: Thời gian giữ chuột trước khi nhả (giây)
+            mouse_tracking: Di chuyển chuột theo đường cong trước khi click
+            timeout: Thời gian chờ tối đa (ms)
+        """
+        target_page = page if page else self.page
+        
+        # Đợi phần tử xuất hiện trên trang
+        element = await target_page.wait_for_selector(selector, timeout=timeout)
+        if not element:
+            raise ValueError(f"Element not found: {selector}")
+        
+        # Đảm bảo phần tử nhìn thấy được trên màn hình
+        await element.scroll_into_view_if_needed()
+        
+        # Đôi khi tạm dừng một khoảng thời gian ngắn trước khi thao tác
+        # (như người dùng đang "suy nghĩ")
+        if random.random() < 0.4:  # 40% xác suất tạm dừng
+            await asyncio.sleep(random.uniform(0.2, 0.8))
+        
+        # Lấy kích thước và vị trí của phần tử
+        box = await element.bounding_box()
+        if not box:
+            raise ValueError("Không thể xác định vị trí phần tử")
+        
+        # Xác định điểm click - có thể click chính giữa hoặc tại vị trí ngẫu nhiên
+        if randomize_position:
+            # Click vào vị trí ngẫu nhiên trong phần tử (không quá sát mép)
+            x = box['x'] + box['width'] * random.uniform(0.2, 0.8)
+            y = box['y'] + box['height'] * random.uniform(0.2, 0.8)
+        else:
+            # Click vào chính giữa phần tử
+            x = box['x'] + box['width'] / 2
+            y = box['y'] + box['height'] / 2
+        
+        # Di chuyển chuột theo đường cong đến phần tử trước khi click
+        if mouse_tracking:
+            await self.perform_human_like_mouse_movements(target_page, num_points=random.randint(2, 5))
+            
+            # Di chuyển chuột đến phần tử theo đường cong Bezier
+            current_pos = await target_page.evaluate("""
+                () => ({
+                    x: window.mouseX || window.innerWidth/2, 
+                    y: window.mouseY || window.innerHeight/2
+                })
+            """)
+            
+            # Điểm kiểm soát đường cong
+            ctrl_x = (current_pos['x'] + x) / 2 + random.uniform(-40, 40)
+            ctrl_y = (current_pos['y'] + y) / 2 + random.uniform(-30, 30)
+            
+            steps = random.randint(8, 15)
+            for i in range(1, steps + 1):
+                t = i / steps
+                # Công thức đường cong bậc 2
+                pos_x = (1-t)**2 * current_pos['x'] + 2*(1-t)*t*ctrl_x + t**2*x
+                pos_y = (1-t)**2 * current_pos['y'] + 2*(1-t)*t*ctrl_y + t**2*y
+                
+                # Thêm độ run nhẹ
+                if random.random() < 0.3:
+                    pos_x += random.uniform(-2, 2)
+                    pos_y += random.uniform(-2, 2)
+                    
+                await target_page.mouse.move(pos_x, pos_y)
+                await asyncio.sleep(random.uniform(0.01, 0.03))
+        else:
+            # Di chuyển trực tiếp đến vị trí click
+            await target_page.mouse.move(x, y)
+        
+        # Hover trước khi click
+        await asyncio.sleep(random.uniform(0.1, 0.3))
+        
+        # Thời gian giữ chuột (giây)
+        click_delay = click_delay or random.uniform(0.05, 0.15)
+        
+        # Thực hiện click
+        await target_page.mouse.down()
+        await asyncio.sleep(click_delay)
+        await target_page.mouse.up()
+        
+        # Đôi khi thêm hành động sau khi click (như di chuyển chuột đi)
+        if random.random() < 0.3:  # 30% xác suất
+            await asyncio.sleep(random.uniform(0.2, 0.5))
+            # Di chuyển chuột đi một chút sau khi click
+            await target_page.mouse.move(
+                x + random.uniform(-50, 50),
+                y + random.uniform(-30, 30)
+            )
         
     async def dblclick(self, selector: str, page: Optional[AsyncPage] = None, delay: float = 0.5, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
-        await target_page.dblclick(selector, delay=delay, timeout=timeout)
+        await target_page.dblclick(selector, force=True, delay=delay, timeout=timeout)
         
     async def hover(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         target_page: AsyncPage = page if page else self.page
         await target_page.hover(selector, timeout=timeout)
+ 
+        
+    async def human_hover(self, selector: str, page: Optional[AsyncPage] = None, 
+                     duration_range: tuple = (0.5, 2.5), jitter: bool = True, 
+                     perform_tracking: bool = True, timeout: int = 5000):
+        """
+        Hover giống người dùng thực với các đặc điểm tự nhiên
+        
+        Args:
+            selector: CSS selector của phần tử cần hover
+            page: Trang để thực hiện hover, mặc định là self.page
+            duration_range: Khoảng thời gian hover (min, max) tính bằng giây
+            jitter: Có tạo chuyển động lăng xăng nhẹ trong khi hover không
+            perform_tracking: Có tạo đường đi chuột đến phần tử không
+            timeout: Thời gian chờ tối đa (ms)
+        """
+        target_page = page if page else self.page
+        
+        # Tìm phần tử
+        element = await target_page.wait_for_selector(selector, timeout=timeout)
+        if not element:
+            raise ValueError(f"Element not found: {selector}")
+        
+        # Cuộn đến phần tử
+        await element.scroll_into_view_if_needed()
+        
+        # Tạm dừng một chút trước khi di chuyển đến phần tử
+        if random.random() < 0.3:
+            await asyncio.sleep(random.uniform(0.2, 0.7))
+        
+        # Lấy kích thước và vị trí phần tử
+        box = await element.bounding_box()
+        if not box:
+            raise ValueError("Không thể xác định vị trí phần tử")
+        
+        # Xác định điểm hover (mặc định hơi lệch khỏi trung tâm)
+        hover_x = box['x'] + box['width'] * random.uniform(0.3, 0.7)
+        hover_y = box['y'] + box['height'] * random.uniform(0.3, 0.7)
+        
+        # Di chuyển chuột đến phần tử theo đường cong tự nhiên
+        if perform_tracking:
+            # Lấy vị trí hiện tại của chuột
+            current_pos = await target_page.evaluate("""
+                () => ({ 
+                    x: window.mouseX || window.innerWidth/2, 
+                    y: window.mouseY || window.innerHeight/2 
+                })
+            """)
+            
+            # Tạo đường cong
+            ctrl_x = (current_pos['x'] + hover_x) / 2 + random.uniform(-50, 50)
+            ctrl_y = (current_pos['y'] + hover_y) / 2 + random.uniform(-40, 40)
+            
+            # Di chuyển theo đường cong
+            steps = random.randint(10, 20)
+            for i in range(1, steps + 1):
+                t = i / steps
+                
+                # Độ trễ khác nhau khi tiếp cận phần tử
+                if i > steps * 0.8:  # Gần đến đích
+                    await asyncio.sleep(random.uniform(0.02, 0.04))  # Chậm lại
+                else:
+                    await asyncio.sleep(random.uniform(0.01, 0.02))
+                    
+                # Công thức đường cong bậc 2
+                pos_x = (1-t)**2 * current_pos['x'] + 2*(1-t)*t*ctrl_x + t**2*hover_x
+                pos_y = (1-t)**2 * current_pos['y'] + 2*(1-t)*t*ctrl_y + t**2*hover_y
+                
+                # Thêm độ run nhẹ
+                if random.random() < 0.3:
+                    pos_x += random.uniform(-2, 2)
+                    pos_y += random.uniform(-2, 2)
+                    
+                await target_page.mouse.move(pos_x, pos_y)
+        else:
+            # Di chuyển trực tiếp đến phần tử
+            await target_page.mouse.move(hover_x, hover_y)
+        
+        # Thời gian hover
+        hover_duration = random.uniform(*duration_range)
+        hover_start = time.time()
+        
+        # Mô phỏng chuột "lăng xăng" nhẹ trong khi hover
+        if jitter:
+            while time.time() - hover_start < hover_duration:
+                # Di chuyển trong phạm vi nhỏ xung quanh điểm hover
+                jitter_x = hover_x + random.uniform(-5, 5)
+                jitter_y = hover_y + random.uniform(-5, 5)
+                
+                # Đảm bảo vẫn trong phạm vi phần tử
+                jitter_x = max(box['x'] + 2, min(box['x'] + box['width'] - 2, jitter_x))
+                jitter_y = max(box['y'] + 2, min(box['y'] + box['height'] - 2, jitter_y))
+                
+                await target_page.mouse.move(jitter_x, jitter_y)
+                await asyncio.sleep(random.uniform(0.1, 0.3))
+        else:
+            # Hover tĩnh
+            await asyncio.sleep(hover_duration)
+        
+        # Xác suất di chuyển chuột ra khỏi phần tử sau khi hover
+        if random.random() < 0.7:  # 70% xác suất
+            # Di chuyển chuột ra khỏi phần tử sau khi hover
+            move_x = hover_x + random.uniform(-100, 100)
+            move_y = hover_y + random.uniform(-50, 50)
+            
+            # Đảm bảo trong viewport
+            viewport = await target_page.evaluate("() => { return {width: window.innerWidth, height: window.innerHeight} }")
+            move_x = max(10, min(viewport['width'] - 10, move_x))
+            move_y = max(10, min(viewport['height'] - 10, move_y))
+            
+            # Di chuyển với tốc độ ngẫu nhiên
+            await target_page.mouse.move(move_x, move_y)
     
     async def click_and_hold(self, selector: str, delay: float = 1.0, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """
@@ -209,12 +427,6 @@ class PlaywrightAPI:
         await self.sleep(delay)
         await target_page.mouse.up()
 
-    async def hover_and_click(self, hover_selector: str, click_selector: str, delay: float = 1.0, timeout: int = 5000):
-        """Hover over one element then click another"""
-        await self.hover(hover_selector, timeout=timeout)
-        await self.sleep(delay)
-        await self.click(click_selector, timeout=timeout)
-        
     async def touch_element(
         self,
         selector: str,
@@ -330,72 +542,175 @@ class PlaywrightAPI:
         except Exception as e:
             raise Exception(f"Không tìm thấy element {selector} để touch. Error: {e}")
         
-    async def type(self, selector: str, text: str, page: Optional[AsyncPage] = None, human_like: bool = True, delay: float = 0.3, timeout: int = 5000):
+    async def human_type(self, selector: str, text: str, page: Optional[AsyncPage] = None, 
+              human_like: bool = True, delay: float = 0.3, timeout: int = 5000, 
+              typing_pattern: str = "normal"):
         """
-        Type text into an element with human-like behavior
+        Type text into an element with advanced human-like behavior
+        
         Args:
             selector: Element selector
             text: Text to type
-            delay: Fixed delay between keystrokes (if human_like is False)
+            page: Target page
             human_like: Whether to simulate human-like typing patterns
+            delay: Fixed delay between keystrokes (if human_like is False)
+            timeout: Maximum wait time for element
+            typing_pattern: Typing pattern style ("normal", "fast", "careful", "distracted")
         """
-        
-        # Đảm bảo element tồn tại và có thể tương tác
         target_page: AsyncPage = page if page else self.page
-        element = await target_page.query_selector(selector)
-        await element.focus()
-
-        if human_like:
-            # Các khoảng delay khác nhau cho hành vi gõ người dùng
-            delays = {
-                'normal': (50, 200),  # Delay bình thường giữa các ký tự
-                'pause': (200, 500),  # Pause ngẫu nhiên khi gõ
-                'burst': (30, 100)    # Gõ nhanh cho các ký tự liên tiếp
-            }
-
-            # Xác suất cho các sự kiện đặc biệt
-            special_events = {
-                'pause': 0.1,     # Xác suất tạm dừng
-                'burst': 0.2,     # Xác suất gõ nhanh
-                'typo': 0.05      # Xác suất gõ sai
-            }
-
-            current_mode = 'normal'
-            for i, char in enumerate(text):
-                # Kiểm tra xem có thay đổi mode gõ không
-                if random.random() < special_events['pause']:
-                    current_mode = 'pause'
-                elif random.random() < special_events['burst']:
-                    current_mode = 'burst'
+        
+        # Đợi element xuất hiện và focus vào nó
+        element = await target_page.wait_for_selector(selector, timeout=timeout)
+        if not element:
+            raise ValueError(f"Element not found: {selector}")
+        
+        # Di chuyển chuột đến element trước khi focus (đôi khi)
+        if random.random() < 0.7:
+            box = await element.bounding_box()
+            if box:
+                click_x = box['x'] + box['width'] * random.uniform(0.2, 0.8)
+                click_y = box['y'] + box['height'] * random.uniform(0.2, 0.8)
+                await target_page.mouse.move(click_x, click_y)
+                await asyncio.sleep(random.uniform(0.1, 0.3))
+                await target_page.mouse.click(click_x, click_y)
+        else:
+            await element.focus()
+        
+        # Xóa nội dung hiện có (nếu có)
+        if random.random() < 0.6:  # 60% trường hợp xóa nội dung trước khi gõ
+            current_value = await target_page.evaluate(f"""
+                (selector) => {{
+                    const el = document.querySelector(selector);
+                    return el ? el.value : '';
+                }}
+            """, selector)
+            
+            if current_value:
+                if len(current_value) > 10 or random.random() < 0.7:
+                    # Chọn tất cả văn bản và xóa
+                    await target_page.keyboard.press('Control+A')
+                    await asyncio.sleep(random.uniform(0.1, 0.3))
+                    await target_page.keyboard.press('Delete')
                 else:
-                    current_mode = 'normal'
-
-                # Xử lý trường hợp gõ sai và sửa lại
-                if random.random() < special_events['typo'] and char.isalnum():
-                    # Gõ một ký tự sai
-                    wrong_char = random.choice('abcdefghijklmnopqrstuvwxyz')
-                    await target_page.keyboard.type(wrong_char)
-                    await target_page.wait_for_timeout(random.randint(200, 400))
-                    # Xóa ký tự sai
-                    await target_page.keyboard.press('Backspace')
-                    await target_page.wait_for_timeout(random.randint(200, 400))
-
-                # Gõ ký tự đúng
-                await target_page.keyboard.type(char)
-
-                # Áp dụng delay theo mode hiện tại
-                min_delay, max_delay = delays[current_mode]
-                typing_delay = random.randint(min_delay, max_delay)
-                await target_page.wait_for_timeout(typing_delay)
-
-                # Thêm một số hành vi đặc biệt
-                if char in '.!?,:' and i < len(text) - 1:
-                    # Pause lâu hơn sau dấu câu
-                    await target_page.wait_for_timeout(random.randint(400, 800))
-                elif char == ' ':
-                    # Pause ngắn sau khoảng trắng
-                    await target_page.wait_for_timeout(random.randint(100, 300))
-
+                    # Xóa từng ký tự
+                    for _ in range(len(current_value)):
+                        await target_page.keyboard.press('Backspace')
+                        await asyncio.sleep(random.uniform(0.03, 0.08))
+        
+        if human_like:
+            # Thiết lập thông số dựa trên kiểu gõ
+            if typing_pattern == "fast":
+                # Người gõ nhanh, có kinh nghiệm
+                base_delay = 0.03
+                delay_variation = 0.04
+                burst_prob = 0.4
+                typo_prob = 0.02
+                think_prob = 0.05
+            elif typing_pattern == "careful":
+                # Người gõ cẩn thận, chậm
+                base_delay = 0.1
+                delay_variation = 0.1
+                burst_prob = 0.05
+                typo_prob = 0.01
+                think_prob = 0.2
+            elif typing_pattern == "distracted":
+                # Người gõ không tập trung, nhiều lỗi
+                base_delay = 0.08
+                delay_variation = 0.15
+                burst_prob = 0.2
+                typo_prob = 0.08
+                think_prob = 0.15
+            else:  # "normal"
+                # Người gõ bình thường
+                base_delay = 0.07
+                delay_variation = 0.08
+                burst_prob = 0.2
+                typo_prob = 0.04
+                think_prob = 0.1
+            
+            # Phân tích văn bản để hiểu cấu trúc
+            is_password = await target_page.evaluate(f"""
+                (selector) => {{
+                    const el = document.querySelector(selector);
+                    return el && (el.type === 'password' || 
+                            el.getAttribute('type') === 'password' || 
+                            el.getAttribute('autocomplete') === 'current-password');
+                }}
+            """, selector)
+            
+            # Phân tích từ và cụm từ (để gõ nhanh hơn trong một từ)
+            words = text.split(' ')
+            for word_idx, word in enumerate(words):
+                # Mô phỏng đang "nghĩ" giữa các từ
+                if word_idx > 0 and random.random() < think_prob:
+                    await asyncio.sleep(random.uniform(0.3, 1.2))
+                
+                # Đôi khi gõ từ nhanh theo cụm
+                is_burst_mode = random.random() < burst_prob and len(word) > 3
+                
+                for i, char in enumerate(word):
+                    # Xử lý trường hợp gõ sai và sửa lại (không áp dụng cho password)
+                    if not is_password and random.random() < typo_prob and char.isalnum():
+                        # Gõ một ký tự sai
+                        wrong_char = random.choice('abcdefghijklmnopqrstuvwxyz') if char.isalpha() else random.choice('0123456789')
+                        await target_page.keyboard.type(wrong_char)
+                        
+                        # Ngừng một chút để "nhận ra lỗi"
+                        await asyncio.sleep(random.uniform(0.1, 0.4))
+                        
+                        # Sửa lỗi (đôi khi nhấn backspace nhiều lần do nhấn nhầm)
+                        if random.random() < 0.2:  # 20% nhấn backspace nhiều lần
+                            for _ in range(random.randint(2, 3)):
+                                await target_page.keyboard.press('Backspace')
+                                await asyncio.sleep(random.uniform(0.08, 0.15))
+                            for _ in range(random.randint(0, 1)):  # Đôi khi gõ lại ký tự đã xóa trước đó
+                                await target_page.keyboard.press('Backspace')
+                                await asyncio.sleep(random.uniform(0.05, 0.1))
+                        else:
+                            await target_page.keyboard.press('Backspace')
+                            await asyncio.sleep(random.uniform(0.08, 0.2))
+                    
+                    # Gõ ký tự đúng
+                    await target_page.keyboard.type(char)
+                    
+                    # Tính toán độ trễ cho ký tự tiếp theo
+                    if is_password:
+                        # Gõ mật khẩu thường nhanh và đều hơn
+                        typing_delay = base_delay + random.uniform(0, delay_variation)
+                    else:
+                        # Tạo độ trễ khác nhau dựa trên vị trí và loại ký tự
+                        
+                        # Delay ngắn hơn cho ký tự trong burst mode
+                        if is_burst_mode:
+                            typing_delay = base_delay * 0.6 + random.uniform(0, delay_variation * 0.5)
+                        else:
+                            # Gõ chậm hơn cho các ký tự đặc biệt
+                            if char in '!@#$%^&*()_+-=[]{}|;:\'",.<>?/\\':
+                                typing_delay = base_delay * 1.5 + random.uniform(0, delay_variation * 1.2)
+                            # Gõ chậm hơn cho chữ hoa (vì phải nhấn Shift)
+                            elif char.isupper():
+                                typing_delay = base_delay * 1.3 + random.uniform(0, delay_variation)
+                            # Gõ chậm hơn cho số
+                            elif char.isdigit():
+                                typing_delay = base_delay * 1.2 + random.uniform(0, delay_variation)
+                            # Gõ nhanh hơn cho chữ thường
+                            else:
+                                typing_delay = base_delay + random.uniform(0, delay_variation)
+                            
+                            # Gõ chậm hơn ở đầu và cuối từ
+                            if i == 0 or i == len(word) - 1:
+                                typing_delay *= 1.2
+                    
+                    await asyncio.sleep(typing_delay)
+                
+                # Thêm khoảng trắng sau mỗi từ (trừ từ cuối cùng)
+                if word_idx < len(words) - 1:
+                    await target_page.keyboard.type(' ')
+                    await asyncio.sleep(random.uniform(0.08, 0.2))
+                    
+            # Đôi khi di chuyển chuột sau khi gõ
+            if random.random() < 0.3 and not is_password:  # Ít khi làm việc này với mật khẩu
+                await self.perform_human_like_mouse_movements(target_page, num_points=2)
         else:
             # Gõ bình thường với delay cố định nếu không cần human-like
             await target_page.type(selector, text, delay=delay or 0)
@@ -411,7 +726,7 @@ class PlaywrightAPI:
             await self.keyboard_press(key)
             await self.sleep(delay / 1000)
         
-    async def fill(self, selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
+    async def type(self, selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Ghi giá trị ngay lập tức vào một element"""
         target_page: AsyncPage = page if page else self.page
         await target_page.fill(selector, value, timeout=timeout)
@@ -443,18 +758,220 @@ class PlaywrightAPI:
         element = await target_page.query_selector(selector)
         if element:
             await element.scroll_into_view_if_needed()
-
-    async def scroll_by_amount(self, x: int = 0, y: int = 0, page: Optional[AsyncPage] = None):
+            
+    async def scroll_by_amount(self, x: int = 0, y: int = 0, page: Optional[AsyncPage] = None, 
+                            human_like: bool = True):
         """
-        Scroll theo khoảng cách x, y
-        Args:
-            x: Khoảng cách scroll ngang
-            y: Khoảng cách scroll dọc
-            page: Optional specific page
+        Scroll theo khoảng cách x, y với chuyển động tự nhiên
         """
         target_page: AsyncPage = page if page else self.page
-        await target_page.evaluate(f"window.scrollBy({x}, {y})")
-
+        
+        if not human_like:
+            await target_page.evaluate(f"window.scrollBy({x}, {y})")
+            return
+        
+        # Scroll với hành vi người dùng thực
+        total_distance_x, total_distance_y = x, y
+        steps = random.randint(5, 15) if abs(y) > 200 or abs(x) > 200 else random.randint(3, 8)
+        
+        # Thêm đôi khi "quá đà" rồi điều chỉnh lại (rất người dùng)
+        overshoot = random.random() < 0.3
+        
+        if overshoot:
+            # Quá khoảng cách một chút
+            overshoot_x = x * random.uniform(1.1, 1.2) if x != 0 else 0
+            overshoot_y = y * random.uniform(1.1, 1.2) if y != 0 else 0
+        else:
+            overshoot_x, overshoot_y = x, y
+        
+        # Tạo đường cong easing
+        for i in range(steps):
+            t = i / (steps - 1)
+            
+            # Easing function (ease-out)
+            power = 3
+            progress = 1 - pow(1 - t, power)
+            
+            # Tính khoảng cách cho bước này
+            step_x = overshoot_x * (progress - (previous_progress if i > 0 else 0))
+            step_y = overshoot_y * (progress - (previous_progress if i > 0 else 0))
+            previous_progress = progress
+            
+            # Thêm jitter nhỏ
+            if i > 0 and i < steps - 1:
+                step_x += random.uniform(-2, 2)
+                step_y += random.uniform(-2, 2)
+            
+            # Thực hiện scroll
+            await target_page.evaluate(f"window.scrollBy({step_x}, {step_y})")
+            await asyncio.sleep(random.uniform(0.01, 0.03))
+        
+        # Nếu quá đà, điều chỉnh lại
+        if overshoot:
+            await asyncio.sleep(random.uniform(0.2, 0.4))
+            correction_x = x - overshoot_x
+            correction_y = y - overshoot_y
+            
+            await target_page.evaluate(f"window.scrollBy({correction_x}, {correction_y})")
+        
+    async def human_scroll(self, direction: str = 'down', distance: Optional[int] = None,
+                      page: Optional[AsyncPage] = None, smooth: bool = True, speed: str = 'normal'):
+        """
+        Thực hiện cuộn trang giống hành vi người dùng thực.
+        
+        Args:
+            direction: Hướng cuộn ('up', 'down', 'left', 'right')
+            distance: Khoảng cách cuộn (pixel). Nếu None, sẽ chọn ngẫu nhiên
+            page: Trang để thực hiện, mặc định là self.page
+            smooth: Có cuộn mượt hay không
+            speed: Tốc độ cuộn ('slow', 'normal', 'fast')
+        """
+        target_page = page if page else self.page
+        
+        # Xác định kích thước viewport và scroll hiện tại
+        metrics = await target_page.evaluate("""
+            () => {
+                return {
+                    scrollHeight: document.documentElement.scrollHeight,
+                    clientHeight: document.documentElement.clientHeight,
+                    scrollWidth: document.documentElement.scrollWidth,
+                    clientWidth: document.documentElement.clientWidth,
+                    scrollTop: document.documentElement.scrollTop,
+                    scrollLeft: document.documentElement.scrollLeft
+                };
+            }
+        """)
+        
+        # Nếu không chỉ định distance, tự động tính toán khoảng cách phù hợp
+        if distance is None:
+            if direction == 'down':
+                distance = random.randint(300, min(800, metrics['scrollHeight'] - metrics['scrollTop'] - metrics['clientHeight']))
+            elif direction == 'up':
+                distance = random.randint(300, min(800, metrics['scrollTop']))
+            elif direction == 'right':
+                distance = random.randint(100, min(400, metrics['scrollWidth'] - metrics['scrollLeft'] - metrics['clientWidth']))
+            elif direction == 'left':
+                distance = random.randint(100, min(400, metrics['scrollLeft']))
+        
+        # Đảm bảo distance không âm
+        distance = max(0, distance)
+        
+        # Thiết lập tốc độ cuộn dựa trên thông số
+        if speed == 'slow':
+            duration = random.uniform(1.5, 2.5)
+            steps = random.randint(20, 30)
+        elif speed == 'fast':
+            duration = random.uniform(0.3, 0.8)
+            steps = random.randint(8, 15)
+        else:  # 'normal'
+            duration = random.uniform(0.8, 1.5)
+            steps = random.randint(15, 25)
+        
+        # Xác định vector cuộn
+        dx = 0
+        dy = 0
+        if direction == 'down':
+            dy = distance
+        elif direction == 'up':
+            dy = -distance
+        elif direction == 'right':
+            dx = distance
+        elif direction == 'left':
+            dx = -distance
+        
+        start_time = time.time()
+        
+        # Lưu giữ tổng khoảng cách đã cuộn
+        total_scrolled_x = 0
+        total_scrolled_y = 0
+        
+        if smooth:
+            # Tạo đường cong easing cho cuộn mượt mà
+            for i in range(steps):
+                # Tỷ lệ hoàn thành
+                progress = i / (steps - 1)
+                
+                # Áp dụng hàm easing (ease-in-out quad)
+                if progress < 0.5:
+                    t = 2 * progress * progress
+                else:
+                    t = -1 + (4 - 2 * progress) * progress
+                
+                # Tính khoảng cách cần cuộn cho bước này
+                current_x = dx * t
+                current_y = dy * t
+                
+                # Khoảng cách cho bước này
+                step_x = int(current_x - total_scrolled_x)
+                step_y = int(current_y - total_scrolled_y)
+                
+                # Thêm nhiễu nhẹ để giống cuộn tự nhiên hơn (trừ bước đầu tiên và cuối cùng)
+                if 0 < i < steps - 1:
+                    jitter_x = random.uniform(-2, 2) if dx != 0 else 0
+                    jitter_y = random.uniform(-2, 2) if dy != 0 else 0
+                    step_x += jitter_x
+                    step_y += jitter_y
+                
+                # Thực hiện cuộn
+                await target_page.evaluate(f"window.scrollBy({step_x}, {step_y})")
+                
+                # Cập nhật tổng khoảng cách đã cuộn
+                total_scrolled_x += step_x
+                total_scrolled_y += step_y
+                
+                # Tính thời gian trễ để đảm bảo tổng thời gian đúng
+                elapsed = time.time() - start_time
+                target_elapsed = duration * progress
+                delay = max(0, target_elapsed - elapsed)
+                
+                # Đôi khi tạm dừng giữa chừng để đọc nội dung (chỉ khi cuộn dọc)
+                if direction in ['up', 'down'] and i > steps // 2 and random.random() < 0.15:
+                    await asyncio.sleep(random.uniform(0.2, 0.8))
+                else:
+                    await asyncio.sleep(delay)
+        else:
+            # Cuộn nhanh không mượt (ít bước hơn)
+            quick_steps = random.randint(3, 6)
+            for i in range(quick_steps):
+                step_x = int(dx / quick_steps)
+                step_y = int(dy / quick_steps)
+                
+                # Thêm độ không đồng đều
+                if i != quick_steps - 1:  # Không áp dụng cho bước cuối
+                    step_x = int(step_x * random.uniform(0.8, 1.2))
+                    step_y = int(step_y * random.uniform(0.8, 1.2))
+                
+                # Thực hiện cuộn
+                await target_page.evaluate(f"window.scrollBy({step_x}, {step_y})")
+                
+                # Cộng dồn khoảng cách đã cuộn
+                total_scrolled_x += step_x
+                total_scrolled_y += step_y
+                
+                # Độ trễ ngắn giữa các bước
+                await asyncio.sleep(random.uniform(0.05, 0.15))
+        
+        # Đôi khi scroll quá đà rồi điều chỉnh lại (chỉ khi cuộn mượt)
+        if smooth and random.random() < 0.3:
+            overshoot_ratio = random.uniform(0.05, 0.15)
+            overshoot_x = int(dx * overshoot_ratio) if dx != 0 else 0
+            overshoot_y = int(dy * overshoot_ratio) if dy != 0 else 0
+            
+            # Cuộn quá đà một chút
+            await target_page.evaluate(f"window.scrollBy({overshoot_x}, {overshoot_y})")
+            await asyncio.sleep(random.uniform(0.2, 0.5))
+            
+            # Cuộn lại
+            await target_page.evaluate(f"window.scrollBy({-overshoot_x}, {-overshoot_y})")
+        
+        # Đôi khi thực hiện các hành vi sau khi cuộn như di chuyển chuột
+        if random.random() < 0.4:
+            await self.perform_human_like_mouse_movements(target_page, num_points=random.randint(1, 3))
+        
+        # Đôi khi dừng lại để đọc sau khi cuộn xong (chỉ khi cuộn dọc)
+        if direction in ['up', 'down'] and random.random() < 0.3:
+            await asyncio.sleep(random.uniform(0.5, 2.0))   
+        
     # State
     async def wait_for_selector(self, selector: str, page: Optional[AsyncPage] = None, timeout: int = 5000, state: str = "visible"):
         target_page: AsyncPage = page if page else self.page
@@ -558,7 +1075,7 @@ class PlaywrightAPI:
         # Trả về JSHandle tham chiếu đến button element
 
         # Bạn có thể tiếp tục tương tác với JSHandle:
-        # await element_handle.click()
+        # await element_handle.click(force=True)
         
         target_page: AsyncPage = page if page else self.page
         return await target_page.evaluate_handle(expression)
@@ -651,11 +1168,11 @@ class PlaywrightAPI:
     async def get_all_iframes(self, page: Optional[AsyncPage] = None) -> List:
         """Lấy danh sách tất cả frames trong trang"""
         target_page: AsyncPage = page if page else self.page
-        return await target_page.frames
+        return target_page.frames
     
     async def connect_to_main_frame(self, page: Optional[AsyncPage] = None):
         target_page: AsyncPage = page if page else self.page
-        return await target_page.main_frame
+        return target_page.main_frame
 
     # File handling
     async def upload_file(self, selector: str, file_path: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
@@ -1538,7 +2055,7 @@ class PlaywrightAPI:
                 await asyncio.sleep(random.uniform(0.3, 0.8))
                 
                 # Click submit
-                await submit_button.click()
+                await submit_button.click(force=True)
                 
                 # Đợi phản hồi
                 await target_page.wait_for_load_state('networkidle')
@@ -2008,9 +2525,7 @@ class PlaywrightAPI:
             return True
         
         except Exception as e:
-            print(f"Error in simulate_mobile_behavior: {e}")
-            traceback.print_exc()
-            return False  
+            raise Exception(f"Error in simulate_mobile_behavior: {e}")
     
     async def simulate_social_media_behavior(self, page: Optional[AsyncPage] = None, duration: int = 60):
         """
@@ -2174,7 +2689,7 @@ class PlaywrightAPI:
                                                 reactions = await target_page.query_selector_all("[aria-label*='reaction']")
                                                 if reactions and len(reactions) > 0:
                                                     random_reaction = random.choice(reactions)
-                                                    await random_reaction.click()
+                                                    await random_reaction.click(force=True)
                                             
                                             await asyncio.sleep(random.uniform(0.5, 1.2))
                                             break
@@ -2208,9 +2723,9 @@ class PlaywrightAPI:
                                         clickable_elements = await random_post.query_selector_all("a, [role='link'], [role='button']")
                                         if clickable_elements and len(clickable_elements) > 0:
                                             random_element = random.choice(clickable_elements)
-                                            await random_element.click()
+                                            await random_element.click(force=True)
                                         else:
-                                            await random_post.click()
+                                            await random_post.click(force=True)
                                             
                                         # Đợi bài đăng/trang chi tiết mở ra
                                         await target_page.wait_for_load_state('networkidle')
@@ -2226,7 +2741,7 @@ class PlaywrightAPI:
                                             if random.random() < 0.7:
                                                 like_in_detail = await target_page.query_selector_all(like_selectors[0])
                                                 if like_in_detail and len(like_in_detail) > 0:
-                                                    await like_in_detail[0].click()
+                                                    await like_in_detail[0].click(force=True)
                                                     await asyncio.sleep(random.uniform(0.5, 1.0))
                                         
                                         # Quay lại trang chính
@@ -2257,7 +2772,7 @@ class PlaywrightAPI:
                                     if visible_buttons:
                                         random_button = random.choice(visible_buttons)
                                         await random_button.scroll_into_view_if_needed()
-                                        await random_button.click()
+                                        await random_button.click(force=True)
                                         
                                         # Đợi form comment xuất hiện
                                         await asyncio.sleep(random.uniform(0.8, 1.5))
@@ -2280,7 +2795,7 @@ class PlaywrightAPI:
                                                 comment_text = random.choice(comments_pool)
                                                 
                                                 # Nhập bình luận như người dùng thật
-                                                await comment_input.click()
+                                                await comment_input.click(force=True)
                                                 await asyncio.sleep(random.uniform(0.3, 0.7))
                                                 
                                                 # Nhập từng ký tự với tốc độ khác nhau
@@ -2338,7 +2853,7 @@ class PlaywrightAPI:
                                     if visible_buttons:
                                         random_button = random.choice(visible_buttons)
                                         await random_button.scroll_into_view_if_needed()
-                                        await random_button.click()
+                                        await random_button.click(force=True)
                                         
                                         # Đợi dialog share hiện ra
                                         await asyncio.sleep(random.uniform(1.0, 2.0))
@@ -2349,7 +2864,7 @@ class PlaywrightAPI:
                                                 "[aria-label*='Share Now']"
                                             )
                                             if share_now_button:
-                                                await share_now_button.click()
+                                                await share_now_button.click(force=True)
                                                 await asyncio.sleep(random.uniform(1.0, 2.0))
                                         elif is_twitter:
                                             # Trên Twitter, có thể thêm nội dung trước khi retweet
@@ -2357,7 +2872,7 @@ class PlaywrightAPI:
                                                 "[data-testid='retweetConfirm']"
                                             )
                                             if retweet_button:
-                                                await retweet_button.click()
+                                                await retweet_button.click(force=True)
                                                 await asyncio.sleep(random.uniform(1.0, 2.0))
                                         else:
                                             # Đối với các mạng xã hội khác, thường có nút đóng
@@ -2365,7 +2880,7 @@ class PlaywrightAPI:
                                                 "[aria-label='Close'], .close-button, button.cancel"
                                             )
                                             if close_button:
-                                                await close_button.click()
+                                                await close_button.click(force=True)
                                         
                                         break
                             except Exception as e:
@@ -2388,7 +2903,7 @@ class PlaywrightAPI:
                                         # Chọn một story ngẫu nhiên
                                         random_story = random.choice(visible_stories)
                                         await random_story.scroll_into_view_if_needed()
-                                        await random_story.click()
+                                        await random_story.click(force=True)
                                         
                                         # Đợi story load
                                         await asyncio.sleep(random.uniform(1.0, 2.0))
@@ -2406,13 +2921,19 @@ class PlaywrightAPI:
                                                     "[aria-label*='React'], [aria-label*='reaction']"
                                                 )
                                                 if reaction_buttons and len(reaction_buttons) > 0:
-                                                    await random.choice(reaction_buttons).click()
+                                                    await random.choice(reaction_buttons).click(force=True)
                                                     await asyncio.sleep(random.uniform(0.5, 1.0))
                                             
                                             # Click để chuyển sang story tiếp theo
+                                            viewport_size = await target_page.evaluate("""
+                                                () => ({
+                                                    width: window.innerWidth,
+                                                    height: window.innerHeight
+                                                })
+                                            """)
                                             await target_page.mouse.click(
-                                                viewport['width'] * 0.9, 
-                                                viewport['height'] * 0.5
+                                                viewport_size['width'] * 0.9, 
+                                                viewport_size['height'] * 0.5
                                             )
                                         
                                         # Đóng stories
@@ -2422,7 +2943,7 @@ class PlaywrightAPI:
                                                 "[aria-label='Close'], .close-button, [aria-label*='Đóng']"
                                             )
                                             if close_buttons and len(close_buttons) > 0:
-                                                await random.choice(close_buttons).click()
+                                                await random.choice(close_buttons).click(force=True)
                                             else:
                                                 # Nhấn Escape để đóng
                                                 await target_page.keyboard.press('Escape')
@@ -2461,31 +2982,8 @@ class PlaywrightAPI:
             return True
         
         except Exception as e:
-            print(f"Error in simulate_social_media_behavior: {e}")
-            traceback.print_exc()
-            return False
-    
-    async def create_stealth_context(self):
-        """Tạo browser context với các thiết lập tránh phát hiện bot"""
-        # Đóng context hiện tại nếu có
-        if self.context:
-            await self.context.close()
-        
-        # Tạo context mới với các thiết lập tránh phát hiện
-        self.context = await self.browser.new_context(
-            viewport={'width': 1920, 'height': 1080},
-            device_scale_factor=2.0,
-            has_touch=True,
-            locale='en-US',
-            color_scheme='light',
-            reduced_motion='no-preference',
-            forced_colors='none'
-        )
-        
-        # Tạo page mới
-        self.page = await self.context.new_page()
-        return self.page   
-        
+            raise Exception(f"Error in simulate_social_media_behavior: {e}")
+
     async def add_browser_fingerprint_evasions(self, level: str = "high"):
         """
         Thêm các script để ngụy trang fingerprint trình duyệt
@@ -2777,105 +3275,19 @@ class PlaywrightAPI:
             # Thực thi script cho tất cả các trang mới
             await self.context.add_init_script(script_to_use) 
         except Exception as e:
-            print(f"Error in add_browser_fingerprint_evasions: {e}")
-        
-    async def bypass_vercel_security_checkpoint(self, url: str, page: Optional[AsyncPage] = None, 
-                                         max_attempts: int = 3, timeout: int = 60000):
+            raise Exception(f"Error in add_browser_fingerprint_evasions: {e}")
+     
+    async def perform_human_like_mouse_movements(self, page: Optional[AsyncPage] = None, num_points: int = None):
         """
-        Cố gắng vượt qua điểm kiểm tra bảo mật của Vercel
+        Thực hiện các chuyển động chuột giống người dùng thật
         
         Args:
-            url: URL cần truy cập
-            page: Trang để sử dụng, mặc định là self.page
-            max_attempts: Số lần thử tối đa
-            timeout: Thời gian chờ tối đa (ms)
+            page: Trang để thực hiện chuyển động, mặc định là self.page
+            num_points: Số điểm điều khiển cho đường đi của chuột (mặc định ngẫu nhiên 5-10)
         """
-        target_page = page if page else self.page
-        
-        for attempt in range(max_attempts):
-            try:
-                # Truy cập URL
-                await target_page.goto(url, wait_until='networkidle', timeout=timeout)
-                
-                # Kiểm tra xem có điểm kiểm tra bảo mật không
-                if await self.element_exists("text=Security Check", page=target_page, timeout=5000) or \
-                await self.element_exists("text=Vercel Security", page=target_page, timeout=5000) or \
-                await self.element_exists("[data-testid='security-checkpoint']", page=target_page, timeout=5000):
-                                        
-                    # 1. Thực hiện các chuyển động chuột ngẫu nhiên
-                    await self.perform_human_like_mouse_movements(target_page)
-                    
-                    # 2. Tìm và thao tác với checkbox (nếu có)
-                    if await self.element_exists("[type='checkbox']", page=target_page, timeout=5000):
-                        checkbox = await target_page.query_selector("[type='checkbox']")
-                        if checkbox:
-                            # Mô phỏng di chuyển chuột đến checkbox một cách tự nhiên
-                            box = await checkbox.bounding_box()
-                            if box:
-                                # Di chuyển đến vị trí gần checkbox trước
-                                start_x = box['x'] + box['width'] * random.uniform(1.5, 2.5)
-                                start_y = box['y'] + box['height'] * random.uniform(1.5, 2.5)
-                                await target_page.mouse.move(start_x, start_y)
-                                
-                                # Di chuyển đến checkbox với đường cong tự nhiên
-                                steps = 10
-                                for i in range(1, steps + 1):
-                                    progress = i / steps
-                                    # Thêm đường cong vào quỹ đạo di chuyển
-                                    curve_x = math.sin(progress * math.pi) * 10
-                                    curve_y = math.sin(progress * math.pi) * 5
-                                    
-                                    target_x = start_x - (start_x - (box['x'] + box['width'] / 2)) * progress + curve_x
-                                    target_y = start_y - (start_y - (box['y'] + box['height'] / 2)) * progress + curve_y
-                                    
-                                    await target_page.mouse.move(target_x, target_y)
-                                    await asyncio.sleep(random.uniform(0.01, 0.03))
-                                
-                                # Click vào checkbox
-                                await target_page.mouse.click(
-                                    box['x'] + box['width'] / 2, 
-                                    box['y'] + box['height'] / 2
-                                )
-                    
-                    # 3. Tìm và nhấn nút "Verify" hoặc tương tự
-                    for button_selector in [
-                        "text=Verify", 
-                        "text=Continue", 
-                        "text=I'm not a robot",
-                        "[type='submit']",
-                        "button:visible"
-                    ]:
-                        if await self.element_exists(button_selector, page=target_page, timeout=2000):
-                            await self.click(button_selector, page=target_page)
-                            break
-                    
-                    # 4. Đợi quá trình xác minh hoàn tất
-                    await asyncio.sleep(3)  # Đợi xử lý
-                    
-                    # 5. Kiểm tra xem đã vượt qua chưa
-                    await target_page.wait_for_load_state('networkidle', timeout=timeout)
-                    
-                    # Nếu vẫn còn điểm kiểm tra, thử lại
-                    if not await self.element_exists("text=Security Check", page=target_page, timeout=3000) and \
-                    not await self.element_exists("text=Vercel Security", page=target_page, timeout=3000) and \
-                    not await self.element_exists("[data-testid='security-checkpoint']", page=target_page, timeout=3000):
-                        return True
-                else:
-                    # Không có điểm kiểm tra bảo mật
-                    return True
-                    
-            except Exception as e:
-                pass
-            
-            # Chờ một lúc trước khi thử lại
-            await asyncio.sleep(2)
-        
-        return False
-   
-    async def perform_human_like_mouse_movements(self, page: Optional[AsyncPage] = None):
-        """Thực hiện các chuyển động chuột giống người dùng thật"""
-        # Lấy kích thước viewport
         target_page: AsyncPage = page if page else self.page
+        
+        # Lấy kích thước viewport
         viewport = await target_page.evaluate('''
             () => {
                 return {
@@ -2887,17 +3299,18 @@ class PlaywrightAPI:
         width, height = viewport['width'], viewport['height']
         
         # Số điểm để tạo đường đi
-        num_points = random.randint(5, 10)
+        num_points = num_points or random.randint(5, 10)
         
-        # Tạo các điểm ngẫu nhiên
+        # Tạo đường cong Bezier cho chuyển động chuột tự nhiên
         points = []
         for _ in range(num_points):
             points.append({
                 'x': random.randint(50, width - 50),
-                'y': random.randint(50, height - 50)
+                'y': random.randint(50, height - 50),
+                'pause': random.random() < 0.3  # Có khả năng dừng tại điểm này
             })
         
-        # Vị trí hiện tại
+        # Vị trí hiện tại của chuột
         current_x, current_y = width / 2, height / 2
         
         # Di chuyển qua các điểm với tốc độ biến đổi
@@ -2905,857 +3318,958 @@ class PlaywrightAPI:
             # Tính khoảng cách
             distance = math.sqrt((point['x'] - current_x) ** 2 + (point['y'] - current_y) ** 2)
             
+            # Tạo điểm điều khiển cho đường cong Bezier
+            control_x = (current_x + point['x']) / 2 + random.uniform(-distance/4, distance/4)
+            control_y = (current_y + point['y']) / 2 + random.uniform(-distance/4, distance/4)
+            
             # Số bước di chuyển dựa trên khoảng cách
             steps = max(10, min(30, int(distance / 10)))
             
+            # Tốc độ thay đổi (chậm lại khi gần đích)
             for i in range(1, steps + 1):
-                # Sử dụng hàm easeInOutQuad để tạo chuyển động mượt mà
-                progress = i / steps
+                # Sử dụng t cho đường cong
+                t = i / steps
                 
-                # Hàm để tạo chuyển động mượt mà
-                def _ease_in_out_quad(t):
-                    return 2 * t * t if t < 0.5 else 1 - pow(-2 * t + 2, 2) / 2
-                eased_progress = _ease_in_out_quad(progress)
+                # Công thức đường cong Bezier bậc 2
+                x = pow(1-t, 2) * current_x + 2 * (1-t) * t * control_x + pow(t, 2) * point['x']
+                y = pow(1-t, 2) * current_y + 2 * (1-t) * t * control_y + pow(t, 2) * point['y']
                 
-                # Thêm một chút ngẫu nhiên để trông tự nhiên hơn
-                wobble_x = random.uniform(-2, 2) if i > 1 and i < steps else 0
-                wobble_y = random.uniform(-2, 2) if i > 1 and i < steps else 0
-                
-                next_x = current_x + (point['x'] - current_x) * eased_progress + wobble_x
-                next_y = current_y + (point['y'] - current_y) * eased_progress + wobble_y
+                # Thêm độ run nhẹ
+                if i > 1 and i < steps - 1:
+                    x += random.uniform(-1, 1)
+                    y += random.uniform(-1, 1)
                 
                 # Di chuyển chuột
-                await target_page.mouse.move(next_x, next_y)
+                await target_page.mouse.move(x, y)
                 
-                # Độ trễ ngẫu nhiên giữa các bước di chuyển
-                await asyncio.sleep(random.uniform(0.005, 0.015))
+                # Tốc độ không đồng đều (chậm lại ở đầu và cuối)
+                delay = 0.01
+                if i < steps * 0.2 or i > steps * 0.8:
+                    delay = random.uniform(0.015, 0.025)
+                else:
+                    delay = random.uniform(0.005, 0.015)
+                    
+                await asyncio.sleep(delay)
             
             current_x, current_y = point['x'], point['y']
             
-            # Đôi khi dừng lại một chút ở một số điểm
-            if random.random() < 0.3:
+            # Đôi khi dừng lại tại một số điểm
+            if point['pause']:
                 await asyncio.sleep(random.uniform(0.1, 0.5))
     
-    async def auto_click_recapcha(self):
+    async def bypass_vercel_security_checkpoint(self, url: str, page: Optional[AsyncPage] = None, 
+                                     max_attempts: int = 3, timeout: int = 60000):
         """
-        Tự động click vào nút "I'm not a robot" của Google reCAPTCHA
+        Cố gắng vượt qua điểm kiểm tra bảo mật của Vercel với thuật toán cải tiến
+        
+        Args:
+            url: URL cần truy cập
+            page: Trang để sử dụng, mặc định là self.page
+            max_attempts: Số lần thử tối đa
+            timeout: Thời gian chờ tối đa (ms)
+            
+        Returns:
+            bool: True nếu bypass thành công
         """
-        # Đóng context hiện tại nếu có
-        if self.context:
-         await self.context.close()
+        target_page = page if page else self.page
+        
+        # Thiết lập headers giống trình duyệt thật
+        await target_page.set_extra_http_headers({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate",
+            "Referer": "https://www.google.com/",
+            "DNT": "1",
+            "Connection": "keep-alive",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "cross-site",
+            "Sec-Fetch-User": "?1"
+        })
+        
+        # Thêm cookies để giả vờ đã truy cập trước đó
+        await target_page.context.add_cookies([{
+            'name': '_vercel_visited',
+            'value': '1',
+            'domain': urlparse(url).netloc,
+            'path': '/'
+        }])
+        
+        for attempt in range(max_attempts):
+            try:
+                # Truy cập URL với các tùy chọn thích hợp
+                await target_page.goto(url, wait_until='networkidle', timeout=timeout)
+                
+                # Kiểm tra xem có điểm kiểm tra bảo mật không
+                is_checkpoint = await target_page.evaluate('''
+                    () => {
+                        const selectors = [
+                            "text=Security Check",
+                            "text=Vercel Security",
+                            "[data-testid='security-checkpoint']",
+                            "form[action*='challenge']",
+                            "[id*='challenge']"
+                        ];
+                        
+                        for (const selector of selectors) {
+                            try {
+                                if (document.querySelector(selector)) {
+                                    return true;
+                                }
+                            } catch(e) {}
+                        }
+                        
+                        return document.body.textContent.includes("Security Check") || 
+                            document.body.textContent.includes("Vercel Security");
+                    }
+                ''')
+                
+                if is_checkpoint:
+                    print("Vercel security checkpoint detected, bypassing...")
+                    
+                    # 1. Mô phỏng hành vi người dùng trước khi tương tác
+                    await self.simulate_human_behavior(target_page)
+                    await self.perform_human_like_mouse_movements(target_page)
+                    await asyncio.sleep(random.uniform(1.0, 2.5))
+                    
+                    # 2. Tìm và xử lý các yếu tố bảo mật
+                    # Checkbox
+                    if await self.element_exists("[type='checkbox']", page=target_page, timeout=5000):
+                        checkbox = await target_page.query_selector("[type='checkbox']")
+                        if checkbox:
+                            box = await checkbox.bounding_box()
+                            if box:
+                                # Di chuyển chuột theo đường cong tự nhiên
+                                start_x = box['x'] + box['width'] * random.uniform(1.5, 2.5)
+                                start_y = box['y'] + box['height'] * random.uniform(1.5, 2.5)
+                                
+                                # Tạo điểm điều khiển cho đường cong Bezier
+                                control_x = (start_x + box['x'] + box['width']/2) / 2 + random.uniform(-20, 20)
+                                control_y = (start_y + box['y'] + box['height']/2) / 2 + random.uniform(-10, 10)
+                                
+                                # Di chuyển chuột theo đường cong
+                                steps = 15
+                                for i in range(steps + 1):
+                                    t = i / steps
+                                    # Đường cong bậc 2
+                                    pos_x = pow(1-t, 2) * start_x + 2 * (1-t) * t * control_x + pow(t, 2) * (box['x'] + box['width']/2)
+                                    pos_y = pow(1-t, 2) * start_y + 2 * (1-t) * t * control_y + pow(t, 2) * (box['y'] + box['height']/2)
+                                    
+                                    await target_page.mouse.move(pos_x, pos_y)
+                                    await asyncio.sleep(random.uniform(0.01, 0.03))
+                                
+                                # Nhấp chuột với độ trễ
+                                await target_page.mouse.click(
+                                    box['x'] + box['width'] / 2, 
+                                    box['y'] + box['height'] / 2,
+                                    delay=random.uniform(50, 150)
+                                )
+                                await asyncio.sleep(random.uniform(0.5, 1.0))
+                    
+                    # 3. Tìm và nhấn các nút xác nhận
+                    button_selectors = [
+                        "text=Verify",
+                        "text=Continue", 
+                        "text=I'm not a robot",
+                        "[type='submit']",
+                        "button:visible",
+                        "a.button",
+                        "[role='button']",
+                        "[aria-role='button']"
+                    ]
+                    
+                    for selector in button_selectors:
+                        if await self.element_exists(selector, page=target_page, timeout=2000):
+                            # Di chuyển đến nút một cách tự nhiên trước khi click
+                            button = await target_page.query_selector(selector)
+                            if button:
+                                await button.hover({force: true})
+                                await asyncio.sleep(random.uniform(0.2, 0.5))
+                                await button.click(delay=random.uniform(50, 120))
+                                break
+                    
+                    # 4. Xử lý các trường input khác nếu có
+                    input_selectors = ["input:not([type='checkbox'])", "textarea"]
+                    for selector in input_selectors:
+                        inputs = await target_page.query_selector_all(selector)
+                        for input_elem in inputs:
+                            # Chỉ điền nếu trường input được hiển thị
+                            if await input_elem.is_visible():
+                                await input_elem.click(force=True)
+                                # Nhập ký tự giống người dùng
+                                input_type = await input_elem.get_attribute('type') or ''
+                                if input_type.lower() == 'email':
+                                    await self.type(selector, "user@example.com", page=target_page, human_like=True)
+                                else:
+                                    await self.type(selector, "verification", page=target_page, human_like=True)
+                    
+                    # 5. Đợi quá trình xác minh hoàn tất
+                    await asyncio.sleep(random.uniform(2.0, 3.5))
+                    await target_page.wait_for_load_state('networkidle', timeout=timeout)
+                    
+                    # 6. Kiểm tra xem đã vượt qua chưa
+                    is_still_checkpoint = await target_page.evaluate('''
+                        () => {
+                            const selectors = [
+                                "text=Security Check",
+                                "text=Vercel Security",
+                                "[data-testid='security-checkpoint']",
+                            ];
+                            
+                            for (const selector of selectors) {
+                                try {
+                                    if (document.querySelector(selector)) {
+                                        return true;
+                                    }
+                                } catch(e) {}
+                            }
+                            
+                            return document.body.textContent.includes("Security Check") || 
+                                document.body.textContent.includes("Vercel Security");
+                        }
+                    ''')
+                    
+                    if not is_still_checkpoint:
+                        print("Successfully bypassed Vercel security")
+                        return True
+                else:
+                    # Không có điểm kiểm tra bảo mật
+                    return True
+            
+            except Exception as e:
+                print(f"Attempt {attempt+1} failed: {str(e)}")
+            
+            # Chờ một lúc trước khi thử lại với cách tiếp cận khác
+            await asyncio.sleep(random.uniform(1.5, 3.0))
+        
+        return False 
     
-        # 3. Tạo browser context với extension đã cài đặt
-        self.context = await self.browser.new_context(
-            viewport={'width': 1920, 'height': 1080},
-            device_scale_factor=2.0,
-            has_touch=True,
-            locale='en-US',
-            color_scheme='light',
-            reduced_motion='no-preference',
-            forced_colors='none',
-            # Thêm các extensions cho giải captcha
-            # extensions=['/path/to/extension']
-        )
+    async def auto_click_recapcha(self, reset_context: bool = False):
+        """
+        Tự động click vào nút "I'm not a robot" của Google reCAPTCHA và giải captcha
+        
+        Args:
+            reset_context: Đặt True để tạo context mới, False để sử dụng context hiện tại
+        """
+        # Đóng context hiện tại nếu yêu cầu reset
+        if reset_context and self.context:
+            await self.context.close()
+            self.context = None
+        
+        # Tạo browser context mới nếu cần
+        if not self.context:
+            self.context = await self.browser.new_context(
+                viewport={'width': 1920, 'height': 1080},
+                device_scale_factor=1.75,  # 1.75 giống hơn với màn hình thực tế
+                has_touch=True,
+                locale='en-US',
+                color_scheme='light',
+                reduced_motion='no-preference',
+                forced_colors='none'
+            )
+            
+            # Tạo page mới nếu cần
+            if not self.page or not self.page.is_connected():
+                self.page = await self.context.new_page()
+        
+        # Script nâng cao để tự động giải captcha
         await self.context.add_init_script("""
         () => {
-            // Giám sát reCAPTCHA hoặc hCaptcha
-            setInterval(() => {
+            // 1. Đánh dấu reCAPTCHA đã được phát hiện
+            let recaptchaDetected = false;
+            let hcaptchaDetected = false;
+            let turnstileDetected = false;
+            
+            // 2. Giám sát và xử lý reCAPTCHA 
+            const recaptchaObserver = setInterval(() => {
                 try {
-                    // Tự động click vào checkbox (reCAPTCHA)
-                    const recaptchaCheckbox = document.querySelector('.recaptcha-checkbox-border');
+                    // reCAPTCHA v2 Checkbox
+                    const recaptchaCheckbox = document.querySelector('.recaptcha-checkbox-border:not([disabled])');
                     if (recaptchaCheckbox && !recaptchaCheckbox.closest('.recaptcha-checkbox-checked')) {
-                        console.log('Attempting to solve reCAPTCHA');
-                        recaptchaCheckbox.click();
+                        console.log('reCAPTCHA checkbox detected, clicking...');
+                        recaptchaDetected = true;
+                        
+                        // Mô phỏng một loạt các sự kiện giống người dùng
+                        const rect = recaptchaCheckbox.getBoundingClientRect();
+                        const centerX = rect.left + rect.width / 2;
+                        const centerY = rect.top + rect.height / 2;
+                        
+                        // Các sự kiện chuột hover
+                        recaptchaCheckbox.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+                        recaptchaCheckbox.dispatchEvent(new MouseEvent('mouseenter', {bubbles: true}));
+                        
+                        // Thêm độ trễ nhỏ
+                        setTimeout(() => {
+                            // Click với sự kiện đầy đủ
+                            recaptchaCheckbox.dispatchEvent(new MouseEvent('mousedown', {
+                                bubbles: true, clientX: centerX, clientY: centerY
+                            }));
+                            
+                            setTimeout(() => {
+                                recaptchaCheckbox.dispatchEvent(new MouseEvent('mouseup', {
+                                    bubbles: true, clientX: centerX, clientY: centerY
+                                }));
+                                recaptchaCheckbox.dispatchEvent(new MouseEvent('click', {
+                                    bubbles: true, clientX: centerX, clientY: centerY
+                                }));
+                            }, Math.random() * 50 + 10);
+                        }, Math.random() * 100 + 50);
                     }
                     
-                    // Tự động click vào checkbox (hCaptcha)
+                    // reCAPTCHA v3 (giải audio nếu có)
+                    const audioButton = document.querySelector('.rc-button-audio');
+                    if (audioButton && recaptchaDetected) {
+                        console.log('reCAPTCHA audio button detected');
+                        // Thực hiện click vào nút audio
+                        setTimeout(() => {
+                            audioButton.click();
+                        }, Math.random() * 1000 + 500);
+                    }
+                    
+                    // hCaptcha
                     const hcaptchaCheckbox = document.querySelector('.h-captcha iframe, #h-captcha iframe');
                     if (hcaptchaCheckbox) {
-                        console.log('Detected hCaptcha');
-                        // Nhấp vào khung hCaptcha
+                        console.log('hCaptcha detected');
+                        hcaptchaDetected = true;
+                        
+                        // Tìm iframe và switch focus vào iframe đó
+                        const iframeSrc = hcaptchaCheckbox.src || '';
+                        if (iframeSrc && !hcaptchaCheckbox.dataset.clicked) {
+                            hcaptchaCheckbox.dataset.clicked = 'true';
+                            setTimeout(() => {
+                                try {
+                                    hcaptchaCheckbox.contentWindow.document.querySelector('.checkbox').click();
+                                } catch (e) {
+                                    console.log('Unable to click inside hCaptcha iframe due to same-origin policy');
+                                    // Fall back để click trực tiếp vào iframe
+                                    hcaptchaCheckbox.click();
+                                }
+                            }, Math.random() * 800 + 200);
+                        }
+                    }
+                    
+                    // Cloudflare Turnstile
+                    const turnstileFrame = document.querySelector('iframe[src*="challenges.cloudflare.com"]');
+                    if (turnstileFrame) {
+                        console.log('Turnstile detected');
+                        turnstileDetected = true;
+                        
+                        // Thử click vào các checkbox trong iframe
+                        setTimeout(() => {
+                            try {
+                                const checkboxes = document.querySelectorAll('input[type="checkbox"]');
+                                checkboxes.forEach(checkbox => {
+                                    if (!checkbox.checked) checkbox.click();
+                                });
+                            } catch (e) {
+                                console.log('Turnstile interaction error', e);
+                            }
+                        }, Math.random() * 1000 + 300);
+                    }
+                    
+                    // Xử lý captcha image challenges
+                    if (recaptchaDetected || hcaptchaDetected) {
+                        // Tìm kiếm các hình ảnh trong captcha challenge
+                        const captchaImages = document.querySelectorAll('.rc-imageselect-tile img, .task-image img');
+                        if (captchaImages.length > 0) {
+                            console.log('Captcha image challenge detected');
+                        }
                     }
                     
                 } catch(e) {
                     console.log('Captcha monitoring error:', e);
                 }
-            }, 2000);
-        }
-        """)
-        
-    async def bypass_perimeterx(self, url: str, timeout: int = 30000):
-        """
-        PerimeterX (HUMAN Security)
-        Hệ thống bảo mật cao cấp sử dụng AI để phát hiện bot.
-
-        Đặc điểm nhận biết:
-        JavaScript "_px.js" hoặc "_pxhc.js" trong code
-        Headers như "x-px-authorization"
-        Truy vấn API đến captcha.px-cdn.net
-        """
-        
-        def _generate_random_pxhd():
-            """Tạo cookie _pxhd giả"""
-            return ''.join(random.choice('0123456789abcdef') for _ in range(64))
-        
-        # 1. Chuẩn bị context với fingerprint ngụy trang
-        await self.create_stealth_context()
-    
-        # 2. Thêm cookie giả để tránh kiểm tra ban đầu
-        await self.context.add_cookies([{
-            'name': '_pxhd',  # Cookie PerimeterX sử dụng để theo dõi session
-            'value': _generate_random_pxhd(),
-            'domain': urlparse(url).netloc,
-            'path': '/'
-        }])
-    
-        # 3. Chặn các script theo dõi của PerimeterX
-        await self.page.route('**/*px*.js', lambda route: route.abort())
-        await self.page.route('**/*px*.gif', lambda route: route.abort())
-        
-        # 4. Thêm script để vô hiệu hóa các cơ chế phát hiện bot
-        await self.context.add_init_script("""
-        () => {
-            // Vô hiệu hóa cơ chế phát hiện canvas fingerprinting của PerimeterX
-            const originalGetContext = HTMLCanvasElement.prototype.getContext;
-            HTMLCanvasElement.prototype.getContext = function() {
-                const context = originalGetContext.apply(this, arguments);
-                if (context && arguments[0] === '2d') {
-                    const originalToDataURL = context.canvas.toDataURL;
-                    context.canvas.toDataURL = function() {
-                        return originalToDataURL.apply(this, arguments) + Math.random();
-                    }
-                }
-                return context;
-            };
+            }, 1000);
             
-            // Vô hiệu hóa API phát hiện bot
-            Object.defineProperty(navigator, 'hardwareConcurrency', {get: () => 8});
-            Object.defineProperty(navigator, 'deviceMemory', {get: () => 8});
-            Object.defineProperty(navigator, 'maxTouchPoints', {get: () => 5});
-        }
-        """)
-        
-        # 5. Truy cập URL với hành vi người dùng thật
-        await self.page.goto(url, wait_until='networkidle')
-        
-        # 6. Thực hiện các chuyển động chuột ngẫu nhiên
-        await self.perform_human_like_mouse_movements(self.page)
-        
-        # 7. Kiểm tra xem có đang bị chặn không
-        if await self.element_exists('text=/Access Denied|Security Challenge|Please wait/i', timeout=3000):
-            return False
-        
-        return True
-    
-    async def bypass_cloudflare(self, url: str, page: Optional[AsyncPage] = None, max_wait: int = 60):
-        """Bypass Cloudflare protection"""
-        target_page = page if page else self.page
-        
-        # 1. Thiết lập stealth mode
-        await self.create_stealth_context()
-        
-        # 2. Đặt headers đặc biệt
-        await target_page.set_extra_http_headers({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1"
-        })
-        
-        # 3. Cố gắng truy cập
-        await target_page.goto(url, wait_until="domcontentloaded")
-        
-        # 4. Đợi Cloudflare challenge
-        start_time = time.time()
-        while time.time() - start_time < max_wait:
-            # Kiểm tra các dấu hiệu của Cloudflare
-            if await self.element_exists("#cf-challenge-running", page=target_page, timeout=1000):
-                # Thực hiện các chuyển động chuột random để tăng độ chân thực
-                await self.perform_human_like_mouse_movements(target_page)
-                await asyncio.sleep(2)
-                continue
-            
-            # Kiểm tra xem đã vượt qua chưa
-            if await self.element_exists("body", page=target_page, timeout=1000) and not await self.element_exists(".cf-browser-verification", page=target_page, timeout=1000):
-                return True
-                
-            await asyncio.sleep(1)
-        
-        return False
-    
-    async def bypass_akamai(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        Bypass Akamai Bot Manager
-        Sử dụng kết hợp nhiều kỹ thuật phân tích hành vi và fingerprint.
-
-        Đặc điểm nhận biết:
-        Script "_abck" trong cookies
-        JavaScript "sensor_data" được gửi trong requests
-        Challenge tương tự Cloudflare
-        """
-        target_page = page if page else self.page
-        
-        # 1. Chuẩn bị context với fingerprint ngụy trang
-        await self.create_stealth_context()
-        
-        # 2. Thêm script đặc biệt để vô hiệu hóa Akamai
-        await self.context.add_init_script("""
-        () => {
-            // Giả mạo sensor data
-            const originalXHR = window.XMLHttpRequest;
-            window.XMLHttpRequest = function() {
-                const xhr = new originalXHR();
-                const originalSend = xhr.send;
-                xhr.send = function() {
-                    // Nếu request chứa sensor_data
-                    if (arguments[0] && typeof arguments[0] === 'string' && arguments[0].indexOf('sensor_data') > -1) {
-                        console.log('Detected Akamai sensor data');
-                        
-                        // Thay thế sensor_data bằng dữ liệu giả
-                        try {
-                            let data = JSON.parse(arguments[0]);
-                            if (data.sensor_data) {
-                                data.sensor_data = data.sensor_data.replace(/[a-zA-Z0-9]{20,}/g, 
-                                    Array(32).fill(0).map(() => Math.random().toString(36).charAt(2)).join('')
-                                );
-                                arguments[0] = JSON.stringify(data);
+            // 3. Giám sát các hành vi reCAPTCHA 
+            const captchaFrameObserver = new MutationObserver((mutations) => {
+                for (const mutation of mutations) {
+                    if (mutation.addedNodes.length > 0) {
+                        for (const node of mutation.addedNodes) {
+                            if (node.nodeName === 'IFRAME') {
+                                const src = node.src || '';
+                                if (src.includes('recaptcha') || src.includes('hcaptcha') || src.includes('turnstile')) {
+                                    console.log('New captcha iframe detected:', src);
+                                    // Tạo focus vào iframe
+                                    setTimeout(() => node.focus(), 500);
+                                }
                             }
-                        } catch(e) {}
-                    }
-                    return originalSend.apply(this, arguments);
-                };
-                return xhr;
-            };
-            
-            // Giả mạo mouse movement data
-            let lastEvent = null;
-            const originalAddEventListener = EventTarget.prototype.addEventListener;
-            EventTarget.prototype.addEventListener = function(type, listener, options) {
-                if (type === 'mousemove' || type === 'touchmove' || type === 'click') {
-                    const wrapped = function(e) {
-                        // Đảm bảo không có các mẫu chuyển động bot-like
-                        if (!lastEvent || 
-                            Date.now() - lastEvent.timeStamp > 10 + Math.random() * 20) {
-                            lastEvent = e;
-                            return listener.apply(this, arguments);
                         }
-                    };
-                    return originalAddEventListener.call(this, type, wrapped, options);
-                } else {
-                    return originalAddEventListener.call(this, type, listener, options);
-                }
-            };
-        }
-        """)
-        
-        # 3. Truy cập URL
-        await target_page.goto(url, wait_until='networkidle')
-        
-        # 4. Thực hiện hành vi tự nhiên
-        await self.perform_human_like_mouse_movements(target_page)
-        
-        # 5. Kiểm tra cookie _abck để xác định xem đã vượt qua Akamai chưa
-        abck_cookie = await self.context.cookies()
-        abck_cookie = next((c for c in abck_cookie if c['name'] == '_abck'), None)
-        
-        if abck_cookie and not abck_cookie['value'].endswith('~-1~-1'):
-            return True
-        else:
-            return False
-    
-    async def bypass_datadome(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        DataDome
-        Một trong những hệ thống phát hiện bot mới và hiệu quả nhất.
-
-        Đặc điểm nhận biết:
-        Cookie "datadome"
-        Tham số URL "__cf_chl_tk"
-        Yêu cầu xác minh "Block Page"
-        """
-        
-        target_page = page if page else self.page
-        
-        # 1. Chuẩn bị context với fingerprint ngụy trang
-        await self.create_stealth_context()
-    
-        # 2. Thiết lập WebGL và canvas fingerprinting giả
-        await self.context.add_init_script("""
-        () => {
-            // Canvas fingerprinting
-            const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-            CanvasRenderingContext2D.prototype.getImageData = function(x, y, width, height) {
-                const imageData = originalGetImageData.call(this, x, y, width, height);
-                
-                // Chỉ thay đổi 1-2 pixel để không bị phát hiện
-                for(let i=0; i<3; i++) {
-                    const offset = Math.floor(Math.random() * imageData.data.length/4) * 4;
-                    imageData.data[offset] = (imageData.data[offset] + Math.floor(Math.random() * 10)) % 256;
-                }
-                
-                return imageData;
-            };
-            
-            // WebGL fingerprinting 
-            const getParameterProxied = WebGLRenderingContext.prototype.getParameter;
-            WebGLRenderingContext.prototype.getParameter = function(parameter) {
-                // Giả mạo dữ liệu GPU
-                const WebGLVendorMock = 'Google Inc. (Intel)';
-                const WebGLRendererMock = 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)';
-                
-                if (parameter === 37445) { // UNMASKED_VENDOR_WEBGL
-                    return WebGLVendorMock;
-                }
-                if (parameter === 37446) { // UNMASKED_RENDERER_WEBGL
-                    return WebGLRendererMock;
-                }
-                
-                return getParameterProxied.apply(this, arguments);
-            };
-            
-            // Thêm độ trễ ngẫu nhiên vào các function evaluation để tránh phát hiện timing
-            const original = Function.prototype.toString;
-            Function.prototype.toString = function() {
-                const start = performance.now();
-                const result = original.apply(this, arguments);
-                const elapsed = performance.now() - start;
-                const expectedTime = 0.5 + Math.random() * 1; // 0.5-1.5ms
-                
-                if(elapsed < expectedTime) {
-                    const diff = expectedTime - elapsed;
-                    const now = performance.now();
-                    while(performance.now() - now < diff) {
-                        // Busy wait to add delay
                     }
                 }
-                
-                return result;
-            };
+            });
+            
+            // Bắt đầu quan sát DOM
+            captchaFrameObserver.observe(document.body, { childList: true, subtree: true });
         }
         """)
         
-        # 3. Chặn DataDome tracking scripts
-        await target_page.route('**/datadome/*.js', lambda route: route.abort())
-        
-        def _generate_datadome_cookie():
-            """Tạo cookie DataDome giả"""
-            # Format cookie giả dựa trên cách DataDome lưu trữ thông tin
-            return f"{random.randint(1, 9)}|{int(time.time())}|" + ''.join(random.choice('0123456789abcdef') for _ in range(24))
-        
-        # 4. Đặt cookies trước để làm giả session đã được xác thực
-        await self.context.add_cookies([{
-            'name': 'datadome',
-            'value': _generate_datadome_cookie(),
-            'domain': urlparse(url).netloc,
-            'path': '/'
-        }])
-        
-        # 5. Truy cập với headers và hành vi tự nhiên
-        await target_page.set_extra_http_headers({
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Accept-Encoding': 'gzip, deflate, br',
-            'DNT': '1',
-            'Connection': 'keep-alive',
-            'Upgrade-Insecure-Requests': '1',
-            'Sec-Fetch-Dest': 'document',
-            'Sec-Fetch-Mode': 'navigate',
-            'Sec-Fetch-Site': 'none',
-            'Sec-Fetch-User': '?1'
-        })
+        return self.context
 
-        # 7. Truy cập URL
-        await target_page.goto(url)
-        
-        # 8. Xử lý block page nếu có
-        if await self.element_exists('iframe[src*="datadome"]', timeout=5000):
-            
-            # Chuyển đến iframe
-            iframe = await target_page.frame_locator('iframe[src*="datadome"]').first
-            if iframe:
-                # Tìm và giải captcha nếu có
-                if await iframe.locator('#captcha-form').count() > 0:
-                    # Xử lý captcha (phần này thường cần service bên ngoài như 2captcha)
-                    pass
-                    
-        # Kiểm tra xem đã vượt qua chưa
-        datadome_blocks = await target_page.content()
-        if 'blocked' in datadome_blocks.lower() and 'datadome' in datadome_blocks.lower():
-            return False
-        
-        return True
-        
-    async def bypass_imperva(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
+    async def bypass_cloudflare(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 90000):
         """
-        Bypass Imperva/Incapsula bot protection
-        
-        Đặc điểm nhận biết:
-        - Cookie "incap_ses_", "visid_incap_"
-        - Meta tags chứa "Incapsula"
-        - Redirects với URL chứa "/_Incapsula_"
-        """
-        target_page = page if page else self.page
-        
-        # Thiết lập headers đặc biệt
-        await target_page.set_extra_http_headers({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-            "DNT": "1",  # Do Not Track
-            "Connection": "keep-alive"
-        })
-        
-        # Truy cập URL
-        try:
-            await target_page.goto(url, timeout=timeout)
-            
-            # Kiểm tra xem có đang ở trang challenge không
-            if await self.element_exists("div[class*='PerimeterX'] iframe", timeout=3000) or \
-            await self.element_exists("iframe[src*='incap']", timeout=3000):
-                
-                # Đợi challenge hoàn thành
-                await target_page.wait_for_selector("div[class*='PerimeterX'] iframe", state="hidden", timeout=45000)
-                
-                # Nếu đã vượt qua challenge, đợi trang load xong
-                await target_page.wait_for_load_state("networkidle")
-                
-            return True
-        except Exception as e:
-            return False   
-        
-    async def bypass_shieldsquare(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        Bypass ShieldSquare (Radware Bot Manager) protection
-        
-        Đặc điểm nhận biết:
-        - Cookies có prefix "__ss" hoặc "_ss"
-        - JavaScript files chứa "ss-captcha" hoặc "shieldsquare"
-        """
-        target_page = page if page else self.page
-        
-        # Chặn một số scripts tracking
-        await target_page.route("**/*shield*", lambda route: route.continue_())
-        await target_page.route("**/*ss-*", lambda route: route.continue_())
-        
-        # Thêm một số dữ liệu giả để qua được các kiểm tra
-        await self.context.add_init_script("""
-        () => {
-            // Thêm thuộc tính giả cho mouse events
-            const originalMouseMove = MouseEvent.prototype.movementX;
-            Object.defineProperty(MouseEvent.prototype, 'movementX', {
-                get: function() {
-                    return Math.floor(Math.random() * 3) - 1;
-                }
-            });
-            
-            Object.defineProperty(MouseEvent.prototype, 'movementY', {
-                get: function() {
-                    return Math.floor(Math.random() * 3) - 1;
-                }
-            });
-            
-            // Giả lập hành vi người dùng
-            let lastMove = Date.now();
-            document.addEventListener('mousemove', function() {
-                lastMove = Date.now();
-            });
-            
-            // Thêm dummy cookies
-            document.cookie = "_ss_pp=1; path=/";
-            document.cookie = "_ss_uid=" + Math.random().toString(36).substring(2) + Date.now() + "; path=/";
-        }
-        """)
-        await target_page.goto(url, timeout=timeout)
-        
-        if await self.element_exists("[id*='ss-captcha']", timeout=5000):
-            pass
-        return True    
-        
-    async def bypass_threatmetrix(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        Bypass ThreatMetrix (LexisNexis) protection
-        
-        Đặc điểm nhận biết:
-        - JavaScript với prefix "tmx_" hoặc chứa "threatmetrix"
-        - Cookies với tên "tmst", "tmSessionId"
-        """
-        target_page = page if page else self.page
-        
-        # Chặn các script ThreatMetrix để tránh detection
-        await target_page.route("**/*tmx*", lambda route: route.abort())
-        await target_page.route("**/*threatmetrix*", lambda route: route.abort())
-        
-        # Thêm một số cookie giả
-        await self.context.add_cookies([{
-            'name': 'tmSessionId',
-            'value': ''.join(random.choice('0123456789abcdef') for _ in range(32)),
-            'domain': urlparse(url).netloc,
-            'path': '/'
-        }])
-        
-        # Thêm script để vô hiệu hóa ThreatMetrix
-        await self.context.add_init_script("""
-        () => {
-            // Vô hiệu hóa detection
-            window.tmx_profiling_started = true;
-            window.tmx = {
-                collect_analytics_data: () => {},
-                io_bb: () => {},
-                detect_browser_features: () => ({}),
-                fp: () => ({})
-            };
-        }
-        """)
-        
-        await target_page.goto(url, timeout=timeout)
-        return True    
-        
-    async def bypass_arkose_labs(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        Xử lý Arkose Labs (FunCaptcha)
-        
-        Đặc điểm nhận biết:
-        - Iframe với URL chứa "arkoselabs" hoặc "funcaptcha"
-        - Script với "arkoselabs" hoặc "api.funcaptcha.com"
-        """
-        target_page = page if page else self.page
-        
-        await target_page.goto(url, timeout=timeout)
-        
-        # Kiểm tra xem có FunCaptcha không
-        if await self.element_exists("iframe[src*='arkoselabs']", timeout=5000) or \
-        await self.element_exists("iframe[src*='funcaptcha']", timeout=5000):            
-            # Ở đây ta cần một dịch vụ giải captcha bên ngoài như 2captcha
-            # Ví dụ: https://2captcha.com/funcaptcha-api
-            
-            # Lý tưởng nhất là sử dụng dịch vụ giải captcha bởi FunCaptcha khá phức tạp
-            # và liên tục thay đổi
-            
-            # Sau khi giải captcha, cần đợi trang load hoàn tất
-            await target_page.wait_for_load_state("networkidle")
-        
-        return True    
-        
-    async def bypass_botd(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000):
-        """
-        Bypass BotD/FingerprintJS protection
-        
-        Đặc điểm nhận biết:
-        - Script với "fingerprintjs" hoặc "botd"
-        - API calls đến "api.fpjs.io"
-        """
-        target_page = page if page else self.page
-        
-        # Chặn FingerprintJS và BotD scripts
-        await target_page.route("**/*fingerprintjs*", lambda route: route.abort())
-        await target_page.route("**/*botd*", lambda route: route.abort())
-        await target_page.route("**/*fpjs*", lambda route: route.abort())
-        
-        # Thêm script vô hiệu hóa FingerprintJS
-        await self.context.add_init_script("""
-        () => {
-            // Overwrite FingerprintJS
-            window.FingerprintJS = {
-                load: () => ({
-                    get: () => Promise.resolve({
-                        visitorId: ''.concat(Math.random().toString(36).substring(2), Date.now()),
-                        confidence: { score: 0.95 }
-                    })
-                })
-            };
-            
-            // Overwrite BotD
-            window.BotD = {
-                load: () => ({
-                    detect: () => Promise.resolve({ bot: false })
-                })
-            };
-        }
-        """)
-        
-        await target_page.goto(url, timeout=timeout)
-        return True    
-        
-    async def bypass_all_protections(self, url: str, page: Optional[AsyncPage] = None, timeout: int = 30000) -> bool:
-        """
-        Giải pháp tổng hợp để bypass nhiều hệ thống bảo vệ bot cùng lúc
+        Bypass Cloudflare Flow Challenge mới nhất (ov1) - phiên bản đầy đủ 2025
         
         Args:
-            url: URL cần truy cập
+            url: URL chứa challenge
             page: Trang để sử dụng, mặc định là self.page
             timeout: Thời gian chờ tối đa (ms)
-            
+        
         Returns:
             bool: True nếu bypass thành công, False nếu không
         """
         
         target_page = page if page else self.page
+
+        # 2. Thiết lập User-Agent và headers giống Chrome thật
+        await target_page.set_extra_http_headers({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Cache-Control": "max-age=0",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-User": "?1",
+            "Priority": "high"
+        })
         
-        # 1. Tạo context với cài đặt chống phát hiện cao
-        await self.create_stealth_context()
-        
-        # 2. Cài đặt fingerprint evasion ở mức cao nhất
-        await self.add_browser_fingerprint_evasions(level="extreme")
-        
-        # 3. Thiết lập các tham số cho trình duyệt
-        await self.context.add_init_script("""
+        # 3. Thêm script siêu cao cấp để xử lý Cloudflare Flow Challenge 2025
+        await target_page.add_init_script("""
         () => {
-            // Vô hiệu hóa feature detection APIs
-            Navigator.prototype.hasOwnProperty = function(property) {
-                if (property === 'webdriver') {
-                    return false;
+            // ---------- TIẾP CẬN 1: NGỤ TRANG HOÀN TOÀN NAVIGATOR ----------
+            Object.defineProperty(navigator, 'webdriver', { get: () => false });
+            Object.defineProperty(navigator, 'plugins', { 
+                get: () => {
+                    const plugins = [
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'PDF Viewer',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'Chrome PDF Viewer',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'Chromium PDF Viewer',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'Microsoft Edge PDF Viewer',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'WebKit built-in PDF',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/x-google-chrome-pdf', suffixes: 'pdf', description: 'Portable Document Format'},
+                            name: 'Chrome PDF Plugin',
+                            description: 'Portable Document Format',
+                            filename: 'internal-pdf-viewer'
+                        },
+                        {
+                            0: {type: 'application/x-shockwave-flash', suffixes: 'swf', description: 'Shockwave Flash'},
+                            name: 'Shockwave Flash',
+                            description: 'Shockwave Flash 32.0 r0',
+                            filename: 'pepflashplayer.dll'
+                        }
+                    ];
+                    
+                    // Tạo object đúng prototype
+                    plugins.__proto__ = PluginArray.prototype;
+                    plugins.length = plugins.length;
+                    plugins.refresh = function() {};
+                    
+                    // Thêm phương thức named item và item
+                    plugins.namedItem = function(name) {
+                        return plugins.find(p => p.name === name);
+                    };
+                    
+                    plugins.item = function(index) {
+                        return plugins[index];
+                    };
+                    
+                    return plugins;
                 }
-                return Object.getPrototypeOf(this).hasOwnProperty.apply(this, arguments);
+            });
+
+            // ---------- TIẾP CẬN 2: HARDWARE CONCURRENCY & DEVICE MEMORY ----------
+            
+            // Thiết lập giá trị chân thực cho hardware concurrency (4-16)
+            Object.defineProperty(navigator, 'hardwareConcurrency', {
+                get: () => Math.floor(Math.random() * 12) + 4
+            });
+            
+            // Thiết lập giá trị thiết bị thực cho device memory (2-8GB) 
+            Object.defineProperty(navigator, 'deviceMemory', {
+                get: () => Math.pow(2, Math.floor(Math.random() * 3) + 1)
+            });
+            
+            // ---------- TIẾP CẬN 3: BROWSER HISTORY & PERFORMANCE ----------
+            
+            // Mô phỏng lịch sử duyệt web (thêm entries giả vào history)
+            const createFakeHistoryEntry = () => {
+                const popStateEvent = new PopStateEvent('popstate', {
+                    bubbles: false,
+                    cancelable: false,
+                    state: Math.random().toString(36).substring(2)
+                });
+                window.dispatchEvent(popStateEvent);
+                
+                // Thêm một entry vào history API để giống người dùng thực đã lướt web
+                window.history.pushState(
+                    {random: Math.random()},
+                    '',
+                    window.location.href
+                );
             };
             
-            // Giả lập các API tracking
-            window.navigator.getBattery = function() { 
-                return Promise.resolve({
-                    charging: true,
-                    chargingTime: Infinity,
-                    dischargingTime: Infinity,
-                    level: 0.98
-                })
+            // Tạo vài entries ngẫu nhiên (1-3 entries)
+            const numEntries = Math.floor(Math.random() * 3) + 1;
+            for (let i = 0; i < numEntries; i++) {
+                setTimeout(createFakeHistoryEntry, Math.random() * 1000);
+            }
+            
+            // ---------- TIẾP CẬN 4: CANVAS & WEBGL FINGERPRINTING ----------
+            
+            // Override Canvas method để thêm nhiễu nhỏ vào fingerprinting
+            const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
+            HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
+                // Kiểm tra nếu đang có hành vi fingerprinting canvas
+                if (type === 'image/png' && this.width === 16 && this.height === 16) {
+                    // Canvas đang được dùng để fingerprint
+                    
+                    // Thực hiện phương thức gốc, nhưng thêm nhiễu nhỏ
+                    const data = originalToDataURL.apply(this, arguments);
+                    
+                    // Thêm nhiễu ngẫu nhiên không đáng kể vào dữ liệu
+                    const noise = Math.floor(Math.random() * 10000).toString(16).padStart(4, '0');
+                    const modifiedData = data.substring(0, data.length - 10) + noise + data.substring(data.length - 6);
+                    
+                    return modifiedData;
+                }
+                
+                // Không phải fingerprinting, trả về kết quả bình thường
+                return originalToDataURL.apply(this, arguments);
             };
-
-            // Giả lập fonts
-            Object.defineProperty(document, 'fonts', {
-                get: function() {
-                    return {
-                        ready: Promise.resolve(),
-                        check: function() { return true; },
-                        load: function() { return Promise.resolve([]); }
+            
+            // Override getImageData để thêm nhiễu không đáng kể
+            const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+            CanvasRenderingContext2D.prototype.getImageData = function() {
+                const imageData = originalGetImageData.apply(this, arguments);
+                
+                // Chỉ thêm nhiễu với xác suất 20% để tránh ảnh hưởng giao diện
+                if (Math.random() < 0.2) {
+                    // Thêm nhiễu pixel không đáng kể
+                    const length = imageData.data.length;
+                    
+                    // Chỉ chỉnh sửa vài pixel (không đáng kể)
+                    const numPixelsToModify = Math.min(5, length / 4);
+                    
+                    for (let i = 0; i < numPixelsToModify; i++) {
+                        const pixelIndex = Math.floor(Math.random() * (length / 4)) * 4;
+                        const smallNoise = Math.floor(Math.random() * 3) - 1; // -1, 0, or 1
+                        
+                        // Thêm nhiễu cực nhỏ vào giá trị R, G, hoặc B
+                        const channelToModify = Math.floor(Math.random() * 3);
+                        imageData.data[pixelIndex + channelToModify] = 
+                            Math.max(0, Math.min(255, imageData.data[pixelIndex + channelToModify] + smallNoise));
                     }
+                }
+                
+                return imageData;
+            };
+            
+            // WebGL fingerprinting protection
+            const getParameterProxied = WebGLRenderingContext.prototype.getParameter;
+            WebGLRenderingContext.prototype.getParameter = function(parameter) {
+                // UNMASKED_VENDOR_WEBGL
+                if (parameter === 37445) {
+                    return 'Intel Inc.';
+                }
+                // UNMASKED_RENDERER_WEBGL
+                if (parameter === 37446) {
+                    return 'Intel Iris OpenGL Engine';
+                }
+                return getParameterProxied.apply(this, arguments);
+            };
+            
+            // ---------- TIẾP CẬN 5: TRUY CẬP MEMORY & CPU ----------
+            
+            // Giả mạo các giá trị hiệu năng không đồng nhất để tránh phát hiện
+            const originalNow = performance.now;
+            let lastTime = 0;
+            performance.now = function() {
+                const precise = originalNow.call(performance);
+                if (lastTime === 0) {
+                    lastTime = precise;
+                    return precise;
+                }
+                
+                // Tăng thời gian một chút (lên đến 3ms) để tạo sự không đồng nhất
+                const max_increment = 3;
+                const increment = Math.random() * max_increment;
+                lastTime = Math.max(lastTime + increment, precise);
+                return lastTime;
+            };
+            
+            // ---------- TIẾP CẬN 6: SESSION & COOKIES ----------
+            
+            // Thêm cookie người dùng thực
+            const addRandomCookie = () => {
+                const cookieName = 'browser_session_' + Math.random().toString(36).substring(2);
+                const cookieValue = Math.random().toString(36) + Math.random().toString(36);
+                document.cookie = `${cookieName}=${cookieValue}; path=/; max-age=${60*60*24*7}`;
+            };
+            
+            // Thêm cookie ngẫu nhiên
+            if (Math.random() > 0.3) {
+                addRandomCookie();
+            }
+            
+            // ---------- TIẾP CẬN 7: XỬ LÝ CẢNH BÁO CLOUDFLARE ----------
+            
+            // Xử lý các thẻ cảnh báo của Cloudflare
+            const handleCloudflareElements = () => {
+                const elements = document.querySelectorAll('#challenge-running, #challenge-spinner, #challenge-error');
+                elements.forEach(el => {
+                    if (el) {
+                        // Làm cho element mờ đi
+                        el.style.opacity = '0.6';
+                    }
+                });
+                
+                // Thử click vào nút submit/verify nếu có
+                const verifyButtons = document.querySelectorAll('input[type="submit"], button[type="submit"], .rc-button-default');
+                verifyButtons.forEach(btn => {
+                    if (btn && btn.offsetParent !== null) {
+                        setTimeout(() => {
+                            btn.click();
+                        }, Math.random() * 1000 + 500);
+                    }
+                });
+            };
+            
+            setInterval(handleCloudflareElements, 1000);
+            
+            // ---------- TIẾP CẬN 8: CHỐNG PHÁT HIỆN TỰ ĐỘNG TRÌNH DUYỆT ----------
+            
+            // Cloudflare có thể kiểm tra các đặc điểm Chrome automation
+            if (window.chrome) {
+                // Thêm thuộc tính extension
+                window.chrome.runtime = window.chrome.runtime || {};
+                
+                // Thêm các thuộc tính app
+                window.chrome.app = {
+                    isInstalled: false,
+                    getDetails: function() { return null; },
+                    getIsInstalled: function() { return false; },
+                    runningState: function() { return 'cannot_run'; }
+                };
+                
+                // Thêm csp thuộc tính
+                window.chrome.csi = function() { 
+                    return {
+                        onloadT: Date.now(),
+                        startE: Date.now(),
+                        pageT: Date.now() - (Math.floor(Math.random() * 1000) + 100),
+                        tran: 15
+                    }; 
+                };
+            }
+            
+            // ---------- TIẾP CẬN 9: THÊM GIÁM SÁT TURNSTILE ----------
+            
+            // Kiểm tra và xử lý Cloudflare Turnstile
+            setInterval(() => {
+                // Tìm Cloudflare Turnstile frame
+                const frames = document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"]');
+                frames.forEach(frame => {
+                    try {
+                        // Thử click checkbox
+                        const frameDocument = frame.contentDocument || frame.contentWindow.document;
+                        const checkbox = frameDocument.querySelector('input[type="checkbox"]');
+                        if (checkbox && !checkbox.checked) {
+                            checkbox.click();
+                        }
+                    } catch (e) {
+                        // Bỏ qua lỗi CORS
+                    }
+                });
+                
+                // Kiểm tra nút xác nhận
+                const verifyButtons = document.querySelectorAll('[data-testid="challenge-submit"], [data-action="submit"]');
+                verifyButtons.forEach(btn => {
+                    if (btn) {
+                        btn.click(force=True);
+                    }
+                });
+            }, 2000);
+            
+            // ---------- TIẾP CẬN 10: ĐÁNH LỪA CF-BROWSER-CHECKS ----------
+            
+            // Cloudflare kiểm tra cửa sổ
+            Object.defineProperty(window, 'innerWidth', {
+                get: function() { 
+                    return 1366 + Math.floor(Math.random() * 100); 
                 }
             });
             
-            // Giả mạo màn hình và thông tin hệ thống
-            Object.defineProperty(screen, 'width', { value: 1920 });
-            Object.defineProperty(screen, 'height', { value: 1080 });
-            Object.defineProperty(screen, 'colorDepth', { value: 24 });
-            
-            // Chống phát hiện tự động hóa thông qua Performance API
-            const originalGetEntries = Performance.prototype.getEntries;
-            Performance.prototype.getEntries = function() {
-                const entries = originalGetEntries.apply(this, arguments);
-                // Thêm độ trễ giả để trông như người dùng thật
-                const fakeEntries = entries.map(entry => {
-                    if (entry.entryType === 'navigation') {
-                        entry.domComplete += Math.random() * 100;
-                        entry.domInteractive += Math.random() * 50;
+            // Chặn cookie-checking
+            const originalDocCookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+            Object.defineProperty(Document.prototype, 'cookie', {
+                get: function() {
+                    return originalDocCookie.get.call(this);
+                },
+                set: function(val) {
+                    // Thêm cookie ngẫu nhiên nếu đang set cookie Cloudflare
+                    if (val.includes('cf_') || val.includes('_cf') || val.includes('__cf')) {
+                        // Thêm noise vào Cloudflare cookies
+                        const noiseCookie = 'cf_clearance_aux=' + Math.random().toString(36).substring(2);
+                        originalDocCookie.set.call(this, noiseCookie);
                     }
-                    return entry;
-                });
-                return fakeEntries;
-            };
+                    return originalDocCookie.set.call(this, val);
+                }
+            });
         }
         """)
         
-        # 4. Chặn các script phát hiện bot phổ biến
-        await target_page.route('**/*bot*detector*', lambda route: route.abort())
-        await target_page.route('**/*fingerprint*', lambda route: route.abort())
-        await target_page.route('**/*captcha*.js', lambda route: route.continue_()) 
-        await target_page.route('**/*px*.js', lambda route: route.abort())  # PerimeterX
-        await target_page.route('**/*fpjs*', lambda route: route.abort())   # FingerprintJS
-        await target_page.route('**/*datadome*.js', lambda route: route.abort())  # DataDome
-        await target_page.route('**/*tmx*', lambda route: route.abort())    # ThreatMetrix
-        
-        # 5. Thiết lập headers trình duyệt thực
-        await target_page.set_extra_http_headers({
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Encoding": "gzip, deflate, br",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-Mode": "navigate", 
-            "Sec-Fetch-User": "?1",
-            "Sec-Fetch-Dest": "document",
-            "Connection": "keep-alive",
-            "Cache-Control": "max-age=0",
-            "DNT": "1"  # Do Not Track
-        })
-        
-        # 6. Thêm cookies để vượt qua một số hệ thống bảo vệ phổ biến
-        domain = urlparse(url).netloc
-        await self.context.add_cookies([
-            # DataDome
-            {
-                'name': 'datadome',
-                'value': f"{random.randint(1, 9)}|{int(time.time())}|" + ''.join(random.choice('0123456789abcdef') for _ in range(24)),
-                'domain': domain,
-                'path': '/'
-            },
-            # PerimeterX
-            {
-                'name': '_pxhd', 
-                'value': ''.join(random.choice('0123456789abcdef') for _ in range(64)),
-                'domain': domain,
-                'path': '/'
-            },
-            # ThreatMetrix
-            {
-                'name': 'tmSessionId',
-                'value': ''.join(random.choice('0123456789abcdef') for _ in range(32)),
-                'domain': domain,
-                'path': '/'
-            },
-            # ShieldSquare
-            {
-                'name': '_ss_uid',
-                'value': random.random() + '.' + str(int(time.time())),
-                'domain': domain,
-                'path': '/'
-            }
-        ])
-        
-        # 7. Truy cập URL
         try:
-            await target_page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-        except Exception as e:
-            raise Exception(f"Lỗi khi truy cập URL: {e}")
-            # Nếu có lỗi, vẫn tiếp tục thử bypass
-        
-        # 8. Thực hiện chuyển động chuột tự nhiên
-        await self.perform_human_like_mouse_movements(target_page)
-        
-        # 9. Kiểm tra và bypass các hệ thống bảo vệ phổ biến
-        protection_checks = [
-            {
-                'name': 'Vercel Security Checkpoint',
-                'detector': lambda: self.element_exists("text=Security Check", timeout=3000) or 
-                                self.element_exists("text=Vercel Security", timeout=3000) or
-                                self.element_exists("[data-testid='security-checkpoint']", timeout=3000),
-                'bypass': lambda: self.bypass_vercel_security_checkpoint(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'Cloudflare',
-                'detector': lambda: self.element_exists("#cf-challenge-running", timeout=3000) or
-                                self.element_exists(".cf-browser-verification", timeout=3000),
-                'bypass': lambda: self.bypass_cloudflare(url, page=target_page)
-            },
-            {
-                'name': 'PerimeterX/HUMAN',
-                'detector': lambda: self.element_exists('text=/Access Denied|Security Challenge|Please wait/i', timeout=3000) or
-                                self.element_exists('[id^="px-captcha"]', timeout=3000),
-                'bypass': lambda: self.bypass_perimeterx(url, timeout=3000)
-            },
-            {
-                'name': 'Arkose Labs (FunCaptcha)',
-                'detector': lambda: self.element_exists("iframe[src*='arkose']", timeout=3000) or
-                                self.element_exists("iframe[src*='funcaptcha']", timeout=3000),
-                'bypass': lambda: self.bypass_arkose_labs(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'DataDome',
-                'detector': lambda: self.element_exists('iframe[src*="datadome"]', timeout=3000),
-                'bypass': lambda: self.bypass_datadome(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'Imperva/Incapsula',
-                'detector': lambda: self.element_exists("div[class*='PerimeterX'] iframe", timeout=3000) or
-                                self.element_exists("iframe[src*='incap']", timeout=3000) or
-                                self.element_exists('meta[name="robots"][content*="noindex"]', timeout=3000),
-                'bypass': lambda: self.bypass_imperva(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'Akamai Bot Manager',
-                'detector': lambda: self.run_js("!!document.cookie.match(/_abck=/)", page=target_page),
-                'bypass': lambda: self.bypass_akamai(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'ShieldSquare/Radware',
-                'detector': lambda: self.element_exists("[id*='ss-captcha']", timeout=3000) or
-                                self.run_js("!!document.cookie.match(/_ss_/)", page=target_page),
-                'bypass': lambda: self.bypass_shieldsquare(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'ThreatMetrix',
-                'detector': lambda: self.run_js("!!(window.tmx || document.querySelector('script[src*=\"tmx\"]'))", page=target_page),
-                'bypass': lambda: self.bypass_threatmetrix(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'BotD/FingerprintJS',
-                'detector': lambda: self.run_js("!!(window.FingerprintJS || document.querySelector('script[src*=\"fpjs\"]'))", page=target_page),
-                'bypass': lambda: self.bypass_botd(url, page=target_page, timeout=3000)
-            },
-            {
-                'name': 'Google reCAPTCHA',
-                'detector': lambda: self.element_exists('.g-recaptcha', timeout=3000) or 
-                                self.element_exists('iframe[src*="recaptcha"]', timeout=3000),
-                'bypass': lambda: self.auto_click_recapcha()
-            }
-        ]
-        
-        # Check each protection and apply bypass if detected
-        protection_detected = False
-        for check in protection_checks:
-            try:
-                if await check['detector']():
-                    protection_detected = True
-                    await check['bypass']()
-            except Exception as e:
-                raise Exception(f"Lỗi khi kiểm tra/bypass {check['name']}: {e}")
-        
-        # 10. Kiểm tra thêm một lần nữa nếu có bất kỳ barrier nào còn lại
-        if protection_detected:
-            # Đợi 5 giây để các bypass có thời gian hoạt động
-            await asyncio.sleep(5)
-            
-            # Kiểm tra xem trang có nội dung thực sự hay vẫn là trang bảo vệ
-            page_content = await target_page.content()
-            if (
-                'security check' in page_content.lower() or 
-                'captcha' in page_content.lower() or 
-                'bot detection' in page_content.lower() or
-                'checking your browser' in page_content.lower() or
-                'please wait' in page_content.lower() and 'verifying' in page_content.lower()
-            ):
-                # Thử lại với cách khác nếu vẫn còn bị chặn
-                try:
-                    # Thử lại với certificate bypass nếu có thể là lỗi SSL
-                    await target_page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-                    # Thực hiện thêm một số di chuyển chuột ngẫu nhiên
-                    await self.perform_human_like_mouse_movements(target_page)
-                except Exception:
-                    return False
-        
-        # 11. Đợi trang load hoàn tất
-        try:
-            await target_page.wait_for_load_state("networkidle", timeout=timeout)
-        except Exception as e:
-            raise Exception(f"Lỗi khi đợi trang load hoàn tất: {e}")
-        
-        # 12. Kiểm tra lần cuối xem đã bypass thành công hay chưa
-        try:
-            final_url = await target_page.url
-            final_content = await target_page.content()
-            
-            # Các dấu hiệu chỉ ra bypass thất bại
-            failure_indicators = [
-                'denied', 'blocked', 'captcha', 'challenge', 
-                'security check', 'bot detection', 'suspicious activity',
-                'access to this page has been denied'
-            ]
-            
-            for indicator in failure_indicators:
-                if indicator in final_content.lower():
-                    return False
-                    
-            # Nếu URL cuối cùng khác với URL ban đầu và chứa các tham số như _cf_chl_
-            # hoặc các tham số liên quan đến bảo mật khác, có thể đã thất bại
-            if 'cf_chl' in final_url or 'captcha' in final_url or 'challenge' in final_url:
-                return False
+            # 4. Thiết lập giám sát network cho các request đặc biệt
+            async def handle_route(route):
+                request = route.request
+                url = request.url
                 
-            return True
+                if 'cloudflare' in url or 'cdn-cgi' in url or 'challenges' in url:
+                    headers = {
+                        **request.headers,
+                        'Sec-Ch-Ua-Platform': '"Windows"',
+                        'Accept': 'application/json, text/plain, */*',
+                        'Cf-Challenge': 'bd7dab2219e01c6b8669724b9abe7dd5'
+                    }
+                    await route.continue_(headers=headers)
+                else:
+                    await route.continue_()
             
+            await target_page.route('**/*', handle_route)
+            # Khởi tạo các biến theo dõi
+            challenge_detected = False
+            solve_attempts = 0
+            start_time = time.time() * 1000  # Thời gian hiện tại tính bằng ms
+            
+            # Truy cập URL
+            await target_page.goto(url, timeout = int(timeout / 2), waitUntil = 'domcontentloaded', referer = 'https://www.google.com/' )
+            
+            # 6. Xử lý challenge
+            while (time.time() * 1000 - start_time) < timeout:
+                # Kiểm tra các dấu hiệu của Flow Challenge
+                is_challenge = await target_page.evaluate("""
+                    () => {
+                        return !!(
+                            document.querySelector('iframe[src*="flow"]') ||
+                            document.querySelector('iframe[src*="challenges.cloudflare.com"]') ||
+                            document.querySelector('#challenge-running') ||
+                            document.querySelector('#challenge-spinner') ||
+                            document.querySelector('#challenge-body-text') ||
+                            document.querySelector('#cf-challenge-running') ||
+                            document.querySelector('.cf-browser-verification') ||
+                            document.body.textContent.includes('Checking if the site connection is secure') ||
+                            window.location.href.includes('/cdn-cgi/challenge-platform/')
+                        );
+                    }
+                """)
+                
+                if not is_challenge:
+                    return True
+                
+                # Bắt đầu giải challenge
+                challenge_detected = True
+                solve_attempts += 1
+                
+                # Mô phỏng hành vi người dùng
+                await self.perform_human_like_mouse_movements(target_page)
+                await self.simulate_human_behavior(target_page)
+                
+                # Xử lý các phần tử challenge (đã tách thành phương thức riêng)
+                await self.handle_cloudflare_elements(target_page)
+                
+                # Phương pháp 3: Cải thiện cookie và cấp phát bộ nhớ
+                if solve_attempts % 2 == 0:
+                    # Thêm cookie ngẫu nhiên
+                    await target_page.evaluate("""
+                        () => {
+                            const tokens = [
+                                Math.random().toString(36).substring(2),
+                                Math.random().toString(36).substring(2),
+                                Math.random().toString(36).substring(2)
+                            ];
+                            
+                            // Thêm "cf_clearance" giả
+                            const clearanceValue = tokens.join('.') + '.' + Math.floor(Date.now()/1000);
+                            document.cookie = `cf_clearance_custom=${clearanceValue}; path=/; max-age=86400`;
+                            
+                            // Xóa localStorage để tránh conflict
+                            try {
+                                localStorage.removeItem('cf_challenge');
+                                localStorage.removeItem('cf_chl_rc_ni');
+                            } catch(e) {}
+                            
+                            // Cấp phát bộ nhớ để tránh phát hiện low-memory automation
+                            const mem = new Array(10000).fill('x').map(() => new Array(1000).fill('x'));
+                            window._memoryAllocation = mem;
+                            
+                            // Tạo thuộc tính userActivity để giả lập người dùng thật
+                            if (!window._userActivity) {
+                                window._userActivity = {
+                                    mouseMovements: Math.floor(Math.random() * 50) + 20,
+                                    clicks: Math.floor(Math.random() * 10) + 2,
+                                    keyPresses: Math.floor(Math.random() * 20),
+                                    scrolls: Math.floor(Math.random() * 5) + 1,
+                                    timeOnPage: Date.now() - (Math.floor(Math.random() * 30000) + 5000)
+                                };
+                            }
+                        }
+                    """)
+                
+                # Phương pháp 4: Tạo ảo giác scroll và hiệu ứng động
+                if solve_attempts >= 2:
+                    # Tạo một số hành vi để kích hoạt event listeners
+                    scroll_amount = random.randint(50, 200)
+                    for _ in range(3):
+                        await target_page.evaluate(f"window.scrollBy(0, {scroll_amount})")
+                        await asyncio.sleep(random.uniform(0.2, 0.5))
+                        await target_page.evaluate(f"window.scrollBy(0, -{scroll_amount})")
+                        await asyncio.sleep(random.uniform(0.2, 0.5))
+                
+                # Phương pháp 5: Tải lại trang với giả định khác nếu thất bại nhiều lần
+                if solve_attempts >= 3:
+                    # Reload trang với staggering
+                    await asyncio.sleep(random.uniform(1.5, 3.0))
+                    await target_page.reload(wait_until='domcontentloaded')
+                    solve_attempts = 0
+                    
+                    # Đợi một khoảng thời gian ngẫu nhiên sau khi tải lại
+                    await asyncio.sleep(random.uniform(2.0, 4.0))
+            
+            # Nếu sau khi hết timeout mà vẫn đang ở challenge
+            if challenge_detected:
+                return False
+            
+            return True
         except Exception as e:
             return False
-    
+        
+    async def handle_cloudflare_elements(self, page: Optional[AsyncPage] = None):
+        """
+        Xử lý và tương tác với các phần tử Cloudflare Challenge
+        
+        Args:
+            page: Trang để xử lý, mặc định là self.page
+        """
+        target_page = page if page else self.page
+        
+        try:
+            # 1. Tìm và xử lý iframe turnstile
+            turnstile_frames = await target_page.query_selector_all('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"]')
+            
+            for frame in turnstile_frames:
+                try:
+                    frame_element = await frame.content_frame()
+                    if frame_element:
+                        # Check và click vào checkbox
+                        checkbox = await frame_element.query_selector('input[type="checkbox"]')
+                        if checkbox:
+                            await checkbox.click(force=True)
+                            await asyncio.sleep(random.uniform(0.5, 1.5))
+                        
+                        # Click vào nút verify nếu có
+                        verify_btn = await frame_element.query_selector('button[type="submit"], [data-action="submit"]')
+                        if verify_btn:
+                            await verify_btn.click(force=True)
+                            await asyncio.sleep(random.uniform(1.0, 2.0))
+                except Exception:
+                    # Xử lý trực tiếp frame nếu không thể content_frame do CORS
+                    box = await frame.bounding_box()
+                    if box:
+                        # Click vào giữa iframe
+                        await target_page.mouse.click(
+                            box['x'] + box['width'] / 2,
+                            box['y'] + box['height'] / 2
+                        )
+                        await asyncio.sleep(random.uniform(0.5, 1.0))
+            
+            # 2. Xử lý các button và input
+            elements_to_check = [
+                '[type="checkbox"]:visible',
+                'button[type="submit"]:visible', 
+                '[data-testid="challenge-submit"]:visible',
+                '[data-action="submit"]:visible',
+                '#challenge-stage a:visible',
+                '.challenge-button:visible',
+                '[aria-label*="verify"]:visible'
+            ]
+            
+            for selector in elements_to_check:
+                try:
+                    elements = await target_page.query_selector_all(selector)
+                    for element in elements:
+                        is_visible = await element.is_visible()
+                        if is_visible:
+                            # Thực hiện click với hover trước để tự nhiên hơn
+                            await element.hover()
+                            await asyncio.sleep(random.uniform(0.2, 0.7))
+                            await element.click(delay=random.uniform(30, 150))
+                            await asyncio.sleep(random.uniform(0.5, 1.5))
+                except Exception:
+                    pass
+            
+            # 3. Thực thi script đặc biệt để xử lý automation checks
+            await target_page.evaluate("""
+                () => {
+                    // Xóa bỏ các script theo dõi automation
+                    const scriptsToClear = ['cf_chl_', '_cf_chl', 'cf-please-wait', 'cf_challenge'];
+                    
+                    for (const id of document.scripts) {
+                        for (const keyword of scriptsToClear) {
+                            if (id.src && id.src.includes(keyword)) {
+                                id.dataset.handled = 'true'; // Đánh dấu đã xử lý
+                            }
+                        }
+                    }
+                    
+                    // Thử upload cfc cookie
+                    try {
+                        const timestamp = Math.floor(Date.now() / 1000);
+                        const token = btoa(Math.random().toString(36).substring(2));
+                        document.cookie = `cfc_token=${token}.${timestamp}; path=/; max-age=86400`;
+                    } catch (e) {}
+                    
+                    // Auto submit form nếu có
+                    try {
+                        const forms = document.querySelectorAll('form[action*="challenge"]');
+                        for (const form of forms) {
+                            if (!form.dataset.submitted) {
+                                form.dataset.submitted = 'true';
+                                setTimeout(() => form.submit(), Math.random() * 500 + 500);
+                            }
+                        }
+                    } catch (e) {}
+                }
+            """)
+
+        except Exception as e:
+            print(f"Lỗi khi xử lý phần tử Cloudflare: {str(e)}")
+        

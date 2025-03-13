@@ -2,6 +2,7 @@ import requests
 import asyncio
 import pyautogui
 import math
+import random
 from typing import TypedDict, Union, Literal, NotRequired
 
 class ResOpenProfileData(TypedDict):
@@ -48,16 +49,25 @@ class GPMLoginAPI():
         self._apiUrl = apiUrl
         self._runHideUi = runHideUi
 
-    def start(self, profileId: str, isOneProfile: bool = False, addinationArgs: str = '', winScale: float = 0.8, winPos: str = '0,0', winSize: str = '400,500') -> ResOpenProfileData:
+    def start(self, profileId: str, isOneProfile: bool = False, winScale: float = 0.8, winPos: str = '0,0', winSize: str = '400,500', target_platform: str = 'general') -> ResOpenProfileData:
         try:
+            addinationArgs = []
+            
             if(isOneProfile):
                 url = f"{self._apiUrl}{self.API_START_PATH}/{profileId}?win_scale=1&win_pos={winPos}&win_size=1200,1200"
             else:
                 url = f"{self._apiUrl}{self.API_START_PATH}/{profileId}?win_scale={winScale}&win_pos={winPos}&win_size={winSize}"
             
-            addinationArgs = ['--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--turn-off-whats-new', 
-                            '--metrics-recording-only', '--hide-crash-restore-bubble', '--disable-async-dns', '--disable-infobars', '--mute-audio', 
-                            '--disable-dev-shm-usage']
+            # Thay thế cách tạo stealth_args bằng phương thức mới
+            base_args = ['--no-first-run', '--no-default-browser-check', '--metrics-recording-only',
+                        '--hide-crash-restore-bubble', '--mute-audio', '--turn-off-whats-new', '--gpm-disable-machine-id']
+            
+            # Tạo stealth_args ngẫu nhiên và tối ưu
+            stealth_args = self.get_optimized_stealth_args(target_platform)
+            
+            # Kết hợp các args
+            all_args = base_args + stealth_args
+            addinationArgs.extend(all_args)
                    
             if self._runHideUi:
                 headless_args = [
@@ -232,3 +242,92 @@ class GPMLoginAPI():
                 })
         
         return window_configurations
+    
+    def get_optimized_stealth_args(self, target_platform='general'):
+        """
+        Trả về bộ flags được tối ưu hóa dựa trên nền tảng mục tiêu
+        và thêm tính ngẫu nhiên để tránh tạo ra fingerprint nhất quán
+        """
+        # Flags cốt lõi không thể bỏ qua
+        essential_flags = [
+            '--disable-infobars',
+            '--no-default-browser-check',
+            '--max-vertex-uniform=4228',
+            '--max-fragment-uniform=984',
+            '--uniform2f-noise=-1'
+        ]
+        
+        # Flags phổ biến, quan trọng
+        common_flags = [
+            '--disable-background-timer-throttling',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-renderer-backgrounding',
+            '--disable-features=IsolateOrigins,site-per-process'
+        ]
+        
+        # Flags hiệu suất (chọn một số)
+        performance_flags = [
+            '--disable-hang-monitor',
+            '--disable-ipc-flooding-protection',
+            '--disable-breakpad',
+            '--disable-client-side-phishing-detection',
+            '--disable-component-extensions-with-background-pages',
+            '--disable-default-apps',
+            '--disable-dev-shm-usage',
+            '--disable-domain-reliability'
+        ]
+        
+        # Flags ẩn dấu vết (chọn một số)
+        fingerprinting_flags = [
+            '--disable-webgl',
+            '--disable-canvas-aa',
+            '--disable-features=ScriptStreaming',
+            '--disable-speech-api',
+            '--disable-webrtc-hw-decoding',
+            '--disable-webrtc-hw-encoding',
+            '--disable-permissions-api'
+        ]
+        
+        # Flag đặc biệt cho từng nền tảng
+        platform_specific = {
+            'cloudflare': [
+                '--disable-features=SitePerProcess',
+                '--enable-encrypted-client-hello',
+                '--enable-quic'
+            ],
+            'recaptcha': [
+                '--disable-accelerated-video-decode',
+                '--enable-smooth-scrolling',
+                '--use-fake-ui-for-media-stream'
+            ],
+            'general': []
+        }
+        
+        # Lựa chọn ngẫu nhiên một số flags để tránh pattern nhận dạng
+        selected_performance = random.sample(performance_flags, 
+                                        min(len(performance_flags), 
+                                            random.randint(3, len(performance_flags))))
+                                            
+        selected_fingerprint = random.sample(fingerprinting_flags, 
+                                        min(len(fingerprinting_flags), 
+                                            random.randint(2, len(fingerprinting_flags))))
+        
+        # Kết hợp tất cả flags
+        all_flags = (essential_flags + 
+                    common_flags + 
+                    selected_performance + 
+                    selected_fingerprint + 
+                    platform_specific.get(target_platform, []))
+        
+        # Thêm ngẫu nhiên một số flags đặc biệt
+        if random.random() > 0.5:
+            all_flags.append('--js-flags="--noexpose_wasm"')
+        
+        if random.random() > 0.5:
+            hw_concurrency = random.choice([2, 4, 6, 8])
+            all_flags.append(f'--js-flags="--force-navigator-hardware-concurrency={hw_concurrency}"')
+        
+        if random.random() > 0.7:
+            all_flags.append('--fingerprinting-canvas-measuretext-noise=0.0001')
+        
+        return all_flags
