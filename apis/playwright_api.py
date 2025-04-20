@@ -541,6 +541,11 @@ class PlaywrightAPI:
             
         except Exception as e:
             raise Exception(f"Không tìm thấy element {selector} để touch. Error: {e}")
+    
+    async def fill(self, selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
+        """Ghi giá trị ngay lập tức vào một element"""
+        target_page: AsyncPage = page if page else self.page
+        await target_page.fill(selector, value, timeout=timeout)
         
     async def human_type(self, selector: str, text: str, page: Optional[AsyncPage] = None, 
               human_like: bool = True, delay: float = 0.3, timeout: int = 5000, 

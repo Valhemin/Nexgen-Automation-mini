@@ -6,7 +6,8 @@ import platform
 import signal
 import logging
 import time
-import traceback
+import random
+import string
 from rich.console import Console
 from rich.live import Live
 from rich.traceback import install
@@ -43,83 +44,85 @@ class Main:
         )
         self.status = {}
         self.window_configurations = {}
-        
-        
-        
+        self.existing_names = []
         
         
         
 
+    
+    
+
+    def generate_random_wifi_name():
+        def random_string():
+            return ''.join(random.choices(string.ascii_uppercase, k=3))
+
+        prefixes = [
+            "WiFi", "Network", "HomeNet", "Cloud", "Router", "TP-Link", "FPT", "Viettel",
+            "FreeWiFi", "SSID", "Galaxy", "PrivateNet", "AP", "Totolink"
+        ]
+        
+        while True:
+            name = f"{random.choice(prefixes)}_{random_string()}{random.randint(100, 999)}"
+            if name not in self.existing_names:
+                self.existing_names.append(name)
+                return name
+        
+
     # Only edit this function
     async def _run_browser_tasks(self, browser: PlaywrightAPI, profile_name):
-        address = '0xd07AC867decF12A5C9dEFFf37B3c759467865c59'
-        self.status[profile_name] = ("Go to monad...", "yellow")
-        # await browser.open_url(url="https://bot.sannysoft.com/")
-        await browser.open_url(url="https://testnet.monad.xyz/")
+        wifi_name = self.generate_random_wifi_name()
+      
+        self.status[profile_name] = ("Go to admin...", "yellow")
+        await browser.open_url("http://192.168.2.1/cgi-bin/luci/admin/network/wireless")
         
         self.status[profile_name] = ("Waiting load done...", "yellow")
         while True:
-            register = await browser.element_exists("//button[text()='Register and Play for free']")
-            if register:
+            ok = await browser.wait_for_selector("//button[text()='Add']")
+            if ok:
                 break
             await browser.sleep(1)
         
-        self.status[profile_name] = ("Register with google", "yellow")
-        await browser.click("//button[text()='Register and Play for free']")
-        await browser.click("//button[text()='Google']")
+        self.status[profile_name] = ("Click add...", "yellow")    
+        await browser.click("//button[text()='Add']")
         
-        self.status[profile_name] = ("Wait checking...", "yellow")
-        while True:
-            checking = await browser.element_exists("//p[text()='Checking that you are a human...']")
-            if checking:
-                await browser.sleep(1)
-            else:
-                break
-            
-        self.status[profile_name] = ("Wait retry...", "yellow")
-        while True:
-            retry = await browser.element_exists("//button[text()='Retry']")   
-            if retry:
-                await browser.click("//button[text()='Retry']")
-                while True:
-                    self.status[profile_name] = ("Wait checking...", "yellow")
-                    checking = await browser.element_exists("//p[text()='Checking that you are a human...']")
-                    if checking:
-                        await browser.sleep(1)
-                    else:
-                        break
-            else:
-                break 
-        await browser.wait_for_selector("//h3[text()='Success!']", timeout=30000)
-        await browser.click("//button[text()='Continue']")
+        self.status[profile_name] = ("Generate name wifi...", "yellow")    
+        await browser.fill('//input[@value="OpenWrt"]', value=wifi_name)
         
-        continueElement = await browser.element_exists("//button[text()='Continue']")
-        if continueElement:
-            await browser.click("//button[text()='Continue']") 
+        self.status[profile_name] = ("Click unspecified...", "yellow")    
+        await browser.click("//em[text()='unspecified']")
         
-        self.status[profile_name] = ("Enter mail...", "yellow")
-        await browser.type('//input[@aria-label="Email or phone"]', 'khunhac147@gmail.com')
-        await browser.sleep(2)
-        await browser.click("//span[text()='Next']")
-        self.status[profile_name] = ("Enter password...", "yellow")
-        await browser.type('//input[@aria-label="Enter your password"]', 'hailata111')
-        await browser.click("//span[text()='Next']")
-        await browser.click('//input[@type="submit"]')
-        await browser.click("//span[text()='Continue']")
+        self.status[profile_name] = ("Click Lan...", "yellow")  
+        await browser.click('//li[@data-value="lan"]')  
+        await browser.click('//li[@data-value="wan"]')
         
-        self.status[profile_name] = ("Reload page...", "yellow")
-        await browser.wait_for_selector("//h1[text()='GMonad']", timeout=90000)
-        await browser.reload()
-        await browser.wait_for_selector("//h1[text()='GMonad']", timeout=90000)
-        await browser.click('#sidebar > div.flex.flex-col.h-full > div.relative.h-fit.flex.items-center.mt-auto.mb-\\[90px\\].w-full > a > div > div.relative.flex.gap-x-2.md\\:gap-x-3.items-center.text-sm.hover\\:underline > div > h2 > span')
-        await browser.click("//button[text()='Settings']")
-        await browser.click("//button[text()='Export Wallet']")
-        await browser.click("//button[text()='Export asdo2p21']")
+        self.status[profile_name] = ("Click //a[text()='Wireless Security']...", "yellow") 
+        await browser.click("//a[text()='Wireless Security']")
         
+        self.status[profile_name] = ("Click //option[text()='No Encryption (open network)'] ...", "yellow") 
+        await browser.click("//option[text()='No Encryption (open network)']")
         
+        self.status[profile_name] = ("Click //option[text()='WPA2-PSK (strong security)'] ...", "yellow") 
+        await browser.click("//option[text()='WPA2-PSK (strong security)']")
         
+        self.status[profile_name] = ("Input //input[@id='widget.cbid.wireless.wifinet12._wpa_key']...", "yellow") 
+        await browser.fill('(//input[@type="password"])[4]', value='nextgensoft')
         
+        self.status[profile_name] = ("Click (//a[text()='Advanced Settings'])[last()]...", "yellow") 
+        await browser.click("(//a[text()='Advanced Settings'])[last()]")
         
+        self.status[profile_name] = ("Click //li[text()='driver default (undefined)']...", "yellow") 
+        await browser.click("//li[text()='driver default (undefined)']")
+        
+        self.status[profile_name] = ("Click //li[text()='randomly generated']...", "yellow") 
+        await browser.click("//li[text()='randomly generated']")
+        
+        self.status[profile_name] = ("Click Save...", "yellow") 
+        await browser.click("(//button[text()='Save'])[last()]")
+        
+        self.status[profile_name] = ("Click Disabled...", "yellow") 
+        await browser.click("(//button[text()='Disable'])[1]") 
+      
+        self.status[profile_name] = ("Done!", "bold green")
         
         
         
@@ -186,8 +189,6 @@ class Main:
         remote_debug = await self._start_browser_with_retry(
             profile_id, window_config
         )
-        
-        self.status[profile_name] = (remote_debug, "yellow")
         if not remote_debug:
             raise Exception("Failed to start browser after retry")
 
@@ -207,10 +208,8 @@ class Main:
                     self.status[profile_name] = ("Stopping...", "bold yellow")
                     break
                 except Exception as e:
-                    self.status[profile_name] = (f"Error: {e}", "bold yellow")
-                    
                     if mode == 'Debug':
-                        self.status[profile_name] = (f"\nDebug mode - Error: {str(e)}\n{traceback.print_exc()}", "bold red")
+                        self.status[profile_name] = (f"\nDebug mode - Error: {str(e)}", "bold red")
                         for _ in range(1800):  # Check for exit flag every 0.1 seconds for 50 seconds
                             if exit_flag:
                                 break
