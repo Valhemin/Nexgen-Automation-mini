@@ -51,7 +51,7 @@ class Main:
         
 
     
-    async def drag_element(self, d, resource_id, start_x, start_y, end_x, end_y, duration=1):
+    def drag_element(self, d, resource_id, start_x, start_y, end_x, end_y, duration=1):
         # Tìm phần tử cần kéo theo resourceId
         if d(resourceId=resource_id).exists:
             print(f"Đã tìm thấy phần tử với resourceId '{resource_id}'.")
@@ -73,22 +73,22 @@ class Main:
             
             # Thực hiện kéo (swipe) từ vị trí của phần tử đến điểm kết thúc
             d.touch.down(random_start_x, random_start_y)  # Giữ chuột ở điểm bắt đầu
-            await asyncio.sleep(0.5)  # Đợi một chút để chắc chắn giữ chuột
+            time.sleep(0.5)  # Đợi một chút để chắc chắn giữ chuột
             d.touch.move(random_end_x, random_end_y)  # Kéo đến điểm kết thúc
-            await asyncio.sleep(0.5)  # Đợi một chút trước khi thả chuột
+            time.sleep(0.5)  # Đợi một chút trước khi thả chuột
             d.touch.up(random_end_x, random_end_y)  # Thả chuột ở tọa độ kết thúc
             
             print(f"Đã kéo phần tử từ ({random_start_x}, {random_start_y}) đến ({random_end_x}, {random_end_y}).")
         else:
             print(f"Không tìm thấy phần tử với resourceId '{resource_id}'.")
 
-    async def connect_wifi(self, ssid, password, device_id=None):
+    def connect_wifi(self, ssid, password, device_id=None):
         # Kết nối tới thiết bị
         d = u2.connect(device_id) if device_id else u2.connect()
 
         # Mở App Seting
         d.app_start("com.android.settings")
-        await asyncio.sleep(2)
+        time.sleep(2)
 
         # Truy cập mục Wi-Fi (tùy dòng máy, có thể là "Wi-Fi" hoặc "Network & Internet")
         if d(text="Kết nối").exists:
@@ -99,27 +99,27 @@ class Main:
 
         print("Đã vào mục Wi-Fi.")
 
-        await asyncio.sleep(2)
+        time.sleep(2)
         if d(text="Wi-Fi").exists:
             d(text="Wi-Fi").click()
         else:
             print("Không tìm thấy mục Wi-Fi trong Cài đặt.")
             return
         # Tìm và click vào tên Wi-Fi cần kết nối
-        await asyncio.sleep(2)
+        time.sleep(2)
         if d(text=ssid).exists(5):
             d(text=ssid).click()
         else:
             print(f"Không tìm thấy Wi-Fi có tên '{ssid}'")
             return
 
-        await asyncio.sleep(1)
+        time.sleep(1)
 
         # Nếu có hiện khung nhập mật khẩu
         if d.xpath('//*[@resource-id="com.android.settings:id/input_password"]').exists:
             d.xpath('//*[@resource-id="com.android.settings:id/input_password"]').set_text(password)
 
-            await asyncio.sleep(0.5)
+            time.sleep(0.5)
 
             # Bấm nút "Kết nối"
             if d(text="Kết nối").exists:
@@ -136,7 +136,7 @@ class Main:
         if d.xpath(f'//*[@text="{ssid}"]').exists:
             print(f"Đã kết nối tới '{ssid}'...")
 
-        await asyncio.sleep(1)
+        time.sleep(10)
         # Roam
 
         print(f"Bắt đầu add wifi cho Roam '{ssid}'...")
@@ -163,7 +163,7 @@ class Main:
             print("Đang bấm xác nhận sau khi nhập mật khẩu...")
             d.xpath('//android.widget.ScrollView/android.widget.LinearLayout[1]/android.widget.FrameLayout[1]').click()
             print("Đã nhập mật khẩu và bấm xác nhận.")
-            await asyncio.sleep(5)
+            time.sleep(5)
             # Sau khi bấm xác nhận, di chuyển bản đồ
             print("Bắt đầu di chuyển bản đồ...")
             resource_id = "com.dapp.metablox:id/fl_content"  # ResourceId của phần tử cần kéo
@@ -178,14 +178,14 @@ class Main:
                 end_y = random.randint(500, 3000)
 
                 print(f"[{_+1}/{repeat_times}] Drag from ({start_x}, {start_y}) to ({end_x}, {end_y})")
-                drag_element(d, resource_id, start_x, start_y, end_x, end_y)
+                self.drag_element(d, resource_id, start_x, start_y, end_x, end_y)
 
-                await asyncio.sleep(random.uniform(0.2, 1.0))  # Optional: nghỉ ngẫu nhiên 0.2 - 1s giữa các lần kéo
-            await asyncio.sleep(5)
+                time.sleep(random.uniform(0.2, 1.0))  # Optional: nghỉ ngẫu nhiên 0.2 - 1s giữa các lần kéo
+            time.sleep(5)
             if d(resourceId="com.dapp.metablox:id/rtv_confirm").exists(10):
                 d(resourceId="com.dapp.metablox:id/rtv_confirm").click()
                 print("Click Confirm")
-            await asyncio.sleep(2)
+            time.sleep(2)
             if d(resourceId="com.dapp.metablox:id/rtv_add").exists(5):
                 d(resourceId="com.dapp.metablox:id/rtv_add").click()
                 print("Click Add wifi")
@@ -197,7 +197,7 @@ class Main:
                 d(resourceId="android:id/button1").click()
                 # Đợi phần tử "Go it" xuất hiện sau khi click
             print("Đợi phần tử 'Go it' xuất hiện...")
-            await asyncio.sleep(2)
+            time.sleep(2)
             if d(resourceId="com.dapp.metablox:id/rtv_got_it").exists(30):
                 print("Đã tìm thấy phần tử 'Go it'. Click vào nó...")
                 d(resourceId="com.dapp.metablox:id/rtv_got_it").click()
@@ -206,7 +206,7 @@ class Main:
                 print("Đã tìm thấy phần tử 'Done'. Click vào nó...")
                 d(resourceId="com.dapp.metablox:id/rtv_done").click()
 
-            await asyncio.sleep(5)
+            time.sleep(5)
             if  d(resourceId="com.dapp.metablox:id/tv_event").exists(30):
                 print("Đã tìm thấy phần tử 'Check in bot'. Click vào nó...")
                 d(resourceId="com.dapp.metablox:id/tv_event").click()
@@ -228,31 +228,39 @@ class Main:
             if  d(resourceId="com.dapp.metablox:id/rtv_done").exists(30):
                 print("Đã tìm thấy phần tử 'Done'. Click vào nó...")
                 d(resourceId="com.dapp.metablox:id/rtv_done").click()
-            await asyncio.sleep(5)
+            time.sleep(5)
             d.press("home")
-            await asyncio.sleep(1)
+            time.sleep(1)
 
-        # Mở giao diện các ứng dụng gần đây
-        d.press("recent")
-        await asyncio.sleep(2)
+            # Mở giao diện các ứng dụng gần đây
+            d.press("recent")
+            time.sleep(2)
 
-        # Bấm nút "Xóa tất cả" (Clear all)
-        if d(resourceId="com.sec.android.app.launcher:id/clear_all_button").exists(5):
-            d(resourceId="com.sec.android.app.launcher:id/clear_all_button").click()
-            print("Đã xóa toàn bộ ứng dụng đang chạy.")
-        elif d(description="Clear all").exists:  # Nếu dùng English
-            d(description="Clear all").click()
-            print("Đã xóa toàn bộ ứng dụng đang chạy.")
-        else:
-            print("Không tìm thấy nút 'Xóa tất cả'. Có thể thiết bị không hỗ trợ.")
+            # Bấm nút "Xóa tất cả" (Clear all)
+            if d(resourceId="com.sec.android.app.launcher:id/clear_all_button").exists(5):
+                d(resourceId="com.sec.android.app.launcher:id/clear_all_button").click()
+                print("Đã xóa toàn bộ ứng dụng đang chạy.")
+            elif d(description="Clear all").exists:  # Nếu dùng English
+                d(description="Clear all").click()
+                print("Đã xóa toàn bộ ứng dụng đang chạy.")
+            else:
+                print("Không tìm thấy nút 'Xóa tất cả'. Có thể thiết bị không hỗ trợ.")
 
     def generate_random_wifi_name(self):
         def random_string():
             return ''.join(random.choices(string.ascii_uppercase, k=3))
 
         prefixes = [
-            "WiFi", "Network", "HomeNet", "Cloud", "Router", "TP-Link", "FPT", "Viettel",
-            "FreeWiFi", "SSID", "Galaxy", "PrivateNet", "AP", "Totolink"
+        "CafeSua", "BunBoHue", "Pho24", "LauDe", "BoTo", "Highlands", "TheCoffeeHouse",
+        "TrungNguyen", "Gogi", "HotpotStory", "KichiKichi", "TraSua", "RoyalTea",
+        "ChayGarden", "ComTam", "QuanNho", "NhaHangSen", "BiaHoi", "VuaCua", "BanhMi",
+        "NemNuong", "Hutieu", "GaNuong", "TraChanh", "OChem", "NhaHang", "QuanNuong",
+        "XienQue", "BanhXeo", "NongTrang", "TraDao", "LauThai", "BunCha", "MiQuang", "ComGa", "BoNe", "PhoBo",
+        "FPT", "Viettel", "VNG", "Techcombank", "Vietcombank", "VPBank", "MBbank", "Shopee",
+        "Lazada", "Grab", "MoMo", "Zalo", "ZaloPay", "Tiki", "VinGroup", "VinHomes", "VinMart",
+        "THMilk", "Masan", "TheGioiDiDong", "DienMayXanh", "BachHoaXanh", "BeGroup", "GHTK",
+        "NowFood", "TPBank", "ACB", "SeABank", "PNJ", "Yody", "Canifa", "Unilever", "Nestle", "Samsung", "LG", "Apple", "Xiaomi",
+        "UrbanStation", "PhucLong", "CheeseCoffee", "TheRooftop", "Koi", "FeelingTea", "TocoToco", "DingTea"
         ]
         
         while True:
@@ -260,11 +268,9 @@ class Main:
             if name not in self.existing_names:
                 self.existing_names.append(name)
                 return name
-        
 
     # Only edit this function
     async def _run_browser_tasks(self, browser: PlaywrightAPI, profile_name):
-            wifi_name = self.generate_random_wifi_name()
             wifi_password = 'nextgensoft'
             device_id = "R9JN70KQM9J"  # Hoặc "R9JN70KQM9J" nếu cần chỉ định
         
@@ -273,7 +279,7 @@ class Main:
             
             self.status[profile_name] = ("Waiting load done...", "yellow")
             while True:
-                
+                wifi_name = self.generate_random_wifi_name()
                 while True:
                     ok = await browser.wait_for_selector("//button[text()='Add']")
                     if ok:
@@ -290,6 +296,7 @@ class Main:
                 await browser.click("//em[text()='unspecified']")
                 
                 self.status[profile_name] = ("Click Lan...", "yellow")  
+                await browser.sleep(2)
                 await browser.click('//li[@data-value="lan"]')  
                 await browser.click('//li[@data-value="wan"]')
                 
@@ -306,25 +313,25 @@ class Main:
                 
                 self.status[profile_name] = ("Click (//a[text()='Advanced Settings'])[last()]...", "yellow") 
                 await browser.click("(//a[text()='Advanced Settings'])[last()]")
-                
+                await browser.sleep(5)
                 self.status[profile_name] = ("Click //li[text()='driver default (undefined)']...", "yellow") 
+                # await browser.click("//li[text()='driver default (A2:21:4D:B6:0C:24)']")
                 await browser.click("//li[text()='driver default (undefined)']")
-                
+
+                await browser.sleep(2)
                 self.status[profile_name] = ("Click //li[text()='randomly generated']...", "yellow") 
                 await browser.click("//li[text()='randomly generated']")
                 
                 self.status[profile_name] = ("Click Save...", "yellow") 
                 await browser.click("(//button[text()='Save'])[last()]")
-                
+                await browser.sleep(10)
                 self.status[profile_name] = ("Click Disabled...", "yellow") 
                 await browser.click("(//button[text()='Disable'])[1]") 
             
-                self.status[profile_name] = ("Run auto android...", "yellow")
-                self.connect_wifi(wifi_name, wifi_password, device_id)
+                await browser.sleep(15)
                 self.status[profile_name] = ("Done!", "bold green")
-        
-        
-        
+            
+                self.connect_wifi(wifi_name, wifi_password, device_id)
         
         
         
