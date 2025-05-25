@@ -351,11 +351,9 @@ class AutomationTask:
                     return lau_wifi_names
             
             prefix = random.choice(combined_prefixes)
-            random_suffix = f"{random_string()}{random.randint(100, 999)}"
             
-            # 50% cơ hội sử dụng định dạng cũ (với dấu gạch dưới)
-            if random.random() < 0.5:
-                name = f"{prefix}_{random_suffix}"
+            if random.random() < 0.3:
+                name = f"{prefix}"
                 if name not in self.existing_names:
                     self.existing_names.append(name)
                     return [name]  # Trả về danh sách chỉ có 1 tên
@@ -402,17 +400,21 @@ class AutomationTask:
         return random.choice(templatePassword)
     
     async def disable_wifi(self, browser: PlaywrightAPI):
-        hasDisabled = True
-        while hasDisabled:
-            hasDisabled = browser.element_exists("(//button[text()='Disable'])[3]")
+        i = 3  # Start from index 3
+        while True:  # Loop indefinitely
+            selector = f"(//button[text()='Disable'])[{i}]"
+            hasDisabled = await browser.element_exists(selector)
             if hasDisabled:            
-                await browser.click("(//button[text()='Disable'])[3]")  
+                await browser.click(selector)  
                 await browser.sleep(5)
+                i += 1  # Increment counter
+            else:
+                break  # Break when no more Disable buttons found
       
     async def remove_wifi(self, browser: PlaywrightAPI):
         hasRemove = True
         while hasRemove:
-            hasRemove = browser.element_exists("(//button[text()='Remove'])[3]")
+            hasRemove = await browser.element_exists("(//button[text()='Remove'])[3]")
             if hasRemove:            
                 await browser.click("(//button[text()='Remove'])[3]")  
                 await browser.sleep(5)
@@ -435,7 +437,7 @@ class AutomationTask:
                 await browser.sleep(3)
             
             #  Only disable wifi if it is enabled
-            onlyDisable = False
+            onlyDisable = True
             if onlyDisable:
                 await self.disable_wifi(browser)
                 self.browser_manager.status_success("Load done!")
