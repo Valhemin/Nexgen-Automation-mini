@@ -1,20 +1,21 @@
 import os
-import asyncio
 import json
-import sys
 import platform
-import signal
+import asyncio
 import logging
 import time
+import signal
+import sys
 import random
 import string
-import uiautomator2 as u2
+from typing import Dict, List, Optional, Tuple, Any
+from dataclasses import dataclass
 from rich.console import Console
 from rich.live import Live
 from rich.traceback import install
-from apis import GPMLoginAPI, PlaywrightAPI
+from apis import PlaywrightAPI
 
-# Turn off logging for Playwright and asyncio
+# Configure logging
 logging.getLogger("playwright").setLevel(logging.CRITICAL)
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 logging.getLogger("websockets").setLevel(logging.CRITICAL)
@@ -23,234 +24,266 @@ logging.basicConfig(level=logging.CRITICAL)
 install()
 console = Console()
 
-# Định nghĩa đường dẫn cấu hình
-config_path = os.path.join(os.getcwd(), "config.json")
-profiles_run_path = os.path.join(os.getcwd(), "profiles_run.txt")
+# Constants
+CONFIG_PATH = os.path.join(os.getcwd(), "config.json")
+MODE = "Debug"  # Debug or Release
+DEFAULT_MAX_THREADS = 3
+DEFAULT_TIME_RETRY = 0
+DEFAULT_SELECTED_PROFILES = []
+MAX_RETRY_ATTEMPTS = 2
+RETRY_DELAY = 3
 
-mode = 'Debug' # Debug or Release
 
-class Main:
-    def __init__(self, max_threads: int, is_run_hide_ui: bool):
-        # Load profiles and config at initialization
-        with open(profiles_run_path, "r", encoding="utf-8") as file:
-            self.profiles_to_run = [line.strip() for line in file if line.strip()]
+@dataclass
+class BrowserProfile:
+    name: str
+    path: str
+    browser_type: str = ""  # Empty string means use default browser
 
-        with open(config_path, "r", encoding="utf-8") as file:
-            self.config = json.load(file)
 
-        self.max_workers = max_threads
-        self.semaphore = asyncio.Semaphore(max_threads)
-        self.gpm_api = GPMLoginAPI(
-            apiUrl=self.config.get("apiUrl"), runHideUi=is_run_hide_ui
-        )
-        self.status = {}
-        self.window_configurations = {}
+class ConfigManager:
+    """Manages application configuration"""
+
+    @staticmethod
+    def load_config() -> dict:
+        """Load configuration from config.json"""
+        if not os.path.exists(CONFIG_PATH):
+            default_config = {
+                "selected_profiles": DEFAULT_SELECTED_PROFILES,
+                "chrome_base_path": ConfigManager.get_chrome_base_path(),
+                "max_threads": DEFAULT_MAX_THREADS,
+                "time_retry": DEFAULT_TIME_RETRY
+            }
+            os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+            with open(CONFIG_PATH, "w", encoding="utf-8") as file:
+                json.dump(default_config, file, ensure_ascii=False, indent=4)
+            return default_config
+
+        with open(CONFIG_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+
+    @staticmethod
+    def save_config(config: dict) -> None:
+        """Save configuration to config.json"""
+        with open(CONFIG_PATH, "w", encoding="utf-8") as file:
+            json.dump(config, file, ensure_ascii=False, indent=4)
+
+    @staticmethod
+    def get_chrome_base_path() -> str:
+        """Get Chrome base path based on OS"""
+        if platform.system() == "Windows":
+            return os.path.join(
+                os.getenv("LOCALAPPDATA"), "Google", "Chrome", "User Data"
+            )
+        elif platform.system() == "Darwin":
+            return os.path.join(
+                os.path.expanduser("~"),
+                "Library",
+                "Application Support",
+                "Google",
+                "Chrome",
+            )
+        else:
+            return os.path.join(os.path.expanduser("~"), ".config", "google-chrome")
+
+    @staticmethod
+    def get_available_profiles() -> List[BrowserProfile]:
+        """Get available Chrome profiles"""
+        base_path = ConfigManager.get_chrome_base_path()
+        profiles = []
+
+        # List of system directories to exclude
+        system_dirs = {
+            "System Profile",
+            "Guest Profile",
+            "NativeMessagingHosts",
+            "Safe Browsing",
+            "Local Traces",
+            "GrShaderCache",
+            "AutofillStates",
+            "TpcdMetadata",
+            "PrivacySandboxAttestationsPreloaded",
+            "OpenCookieDatabase",
+            "Crashpad",
+            "CertificateRevocation",
+            "OnDeviceHeadSuggestModel",
+            "FirstPartySetsPreloaded",
+            "SSLErrorAssistant",
+            "ShaderCache",
+            "CookieReadinessList",
+            "ZxcvbnData",
+            "SafetyTips",
+            "OriginTrials",
+            "MEIPreload",
+            "FileTypePolicies",
+            "GraphiteDawnCache",
+            "segmentation_platform",
+            "component_crx_cache",
+            "extensions_crx_cache",
+            "RecoveryImproved",
+            "AmountExtractionHeuristicRegexes",
+            "Subresource Filter",
+            "ProbabilisticRevealTokenRegistry",
+            "WidevineCdm",
+            "Crowd Deny",
+            "PKIMetadata",
+            "OptimizationHints",
+            "TrustTokenKeyCommitments",
+            "optimization_guide_model_store",
+        }
+
+        if os.path.exists(base_path):
+            # Get the first available profile
+            for profile_dir in os.listdir(base_path):
+                profile_path = os.path.join(base_path, profile_dir)
+                if os.path.isdir(profile_path) and profile_dir not in system_dirs:
+                    profiles.append(BrowserProfile(name=profile_dir, path=profile_path))
+                    break  # Only get the first profile
+        
+        # Nếu không tìm thấy profile, tạo một profile mặc định
+        if not profiles:
+            console.print("[bold yellow]Không tìm thấy profile Chrome, sử dụng mặc định...[/bold yellow]")
+            profiles.append(BrowserProfile(name="Default", path=""))
+            
+        return profiles
+
+    @staticmethod
+    def get_selected_profiles() -> List[str]:
+        """Get selected profiles from config"""
+        config = ConfigManager.load_config()
+        return config.get("selected_profiles", DEFAULT_SELECTED_PROFILES)
+
+
+class BrowserManager:
+    """Manages browser operations"""
+
+    def __init__(self):
+        self.status_message: str = ""
+        self.status_color: str = "yellow"
+
+    def update_status(self, message: str, color: str = "yellow") -> None:
+        """Update the browser status with message and color"""
+        self.status_message = message
+        self.status_color = color
+
+    # Utility methods for common status updates
+    def status_info(self, message: str) -> None:
+        """Set info status with yellow color"""
+        self.update_status(message, "yellow")
+
+    def status_success(self, message: str) -> None:
+        """Set success status with green color"""
+        self.update_status(message, "bold green")
+
+    def status_error(self, message: str, error: Optional[Exception] = None) -> None:
+        """Set error status with red color and optional error message"""
+        if error:
+            self.update_status(f"{message}: {str(error)}", "bold red")
+        else:
+            self.update_status(message, "bold red")
+
+    def status_warning(self, message: str) -> None:
+        """Set warning status with yellow color"""
+        self.update_status(message, "bold yellow")
+
+    def get_browser_options(self) -> dict:
+        """Get standard browser launch options for Chrome only"""
+        # Base options for Chrome browser
+        options = {
+            "headless": False,
+            "args": [
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-software-rasterizer",
+                "--password-store=basic",
+                "--restore-last-session",
+            ],
+            "ignore_default_args": ["--enable-automation"],
+            "timeout": 30000,  # 30 seconds
+            "slow_mo": 50,  # Slow down actions by 50ms
+            "channel": "chrome"  # Luôn sử dụng Chrome
+        }
+        
+        console.print("[bold cyan]Sử dụng trình duyệt Chrome[/bold cyan]")
+        return options
+
+    def get_browser_type(self) -> str:
+        """
+        Phương thức này không còn cần thiết vì chúng ta đang sử dụng trình duyệt mặc định của hệ thống,
+        nhưng giữ lại để đảm bảo khả năng tương thích với code hiện tại
+        """
+        return ""  # Trả về chuỗi rỗng
+
+    async def setup_browser(self, profile_path: str = None) -> PlaywrightAPI:
+        """Setup browser connection with retry mechanism"""
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                # Create browser instance
+                browser = PlaywrightAPI(profile_path)
+                
+                # Set up launch options from the centralized configuration
+                options = self.get_browser_options()
+                
+                # Không cần thiết lập browser_type vì chúng ta đang sử dụng trình duyệt hệ thống
+                browser.options = options
+
+                # Launch browser (with or without persistent context)
+                await browser.launch()
+                await browser.sleep(1)
+                return browser
+            except Exception as e:
+                self.status_warning(f"Browser setup attempt {attempt+1}/{MAX_RETRY_ATTEMPTS} failed: {str(e)}")
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    self.status_error("Failed to setup browser after maximum attempts", e)
+                    raise
+                await asyncio.sleep(RETRY_DELAY)
+
+    async def cleanup(self, browser: Optional[PlaywrightAPI]) -> None:
+        """Cleanup browser resources with better error handling"""
+        if not browser:
+            return
+            
+        try:
+            # Attempt to close browser gracefully with timeout
+            cleanup_task = asyncio.create_task(browser.quit_all())
+            try:
+                await asyncio.wait_for(cleanup_task, timeout=5.0)
+            except asyncio.TimeoutError:
+                self.status_warning("Browser cleanup timed out, forcing closure")
+                # Let it continue, the browser will be force-closed
+                
+        except Exception as e:
+            # Log the error but don't let it crash the program
+            self.status_warning(f"Browser cleanup issue: {str(e)}")
+            
+            # For known connection closed errors, provide a more reassuring message
+            if "Connection closed" in str(e):
+                console.print(
+                    "[yellow]Info: Browser connection was already closed. This is normal and can be ignored.[/yellow]"
+                )
+            else:
+                console.print(
+                    f"[yellow]Warning: Error during browser cleanup: {e}[/yellow]"
+                )
+            # Suppress the error to prevent it from bubbling up
+            pass
+
+
+class AutomationTask:
+    """Handles automation tasks"""
+
+    def __init__(self, browser_manager: BrowserManager):
+        self.browser_manager = browser_manager
         self.existing_names = []
+        self.wifi_added = []
         
-        
-        
-
-    
-    def drag_element(self, d, resource_id, start_x, start_y, end_x, end_y, duration=1):
-        # Tìm phần tử cần kéo theo resourceId
-        if d(resourceId=resource_id).exists:
-            print(f"Đã tìm thấy phần tử với resourceId '{resource_id}'.")
-            
-            # Lấy tọa độ của phần tử
-            element = d(resourceId=resource_id)
-            bounds = element.bounds()  # Gọi phương thức bounds() để lấy tọa độ
-            element_center_x = (bounds[0] + bounds[2]) // 2  # Sử dụng index 0 và 2 cho left và right
-            element_center_y = (bounds[1] + bounds[3]) // 2  # Sử dụng index 1 và 3 cho top và bottom
-            
-            # Tạo các tọa độ ngẫu nhiên cho vị trí bắt đầu và kết thúc trong phạm vi đã cho
-            random_start_x = random.randint(element_center_x - 100, element_center_x + 100)  # Vị trí bắt đầu ngẫu nhiên
-            random_start_y = random.randint(element_center_y - 100, element_center_y + 100)  # Vị trí bắt đầu ngẫu nhiên
-            random_end_x = random.randint(element_center_x - 150, element_center_x + 150)  # Vị trí kết thúc ngẫu nhiên
-            random_end_y = random.randint(element_center_y - 150, element_center_y + 150)  # Vị trí kết thúc ngẫu nhiên
-            
-            # Giữ chuột ở vị trí bắt đầu và kéo đến điểm kết thúc
-            print(f"Giữ chuột tại ({random_start_x}, {random_start_y}) và kéo đến ({random_end_x}, {random_end_y})...")
-            
-            # Thực hiện kéo (swipe) từ vị trí của phần tử đến điểm kết thúc
-            d.touch.down(random_start_x, random_start_y)  # Giữ chuột ở điểm bắt đầu
-            time.sleep(0.5)  # Đợi một chút để chắc chắn giữ chuột
-            d.touch.move(random_end_x, random_end_y)  # Kéo đến điểm kết thúc
-            time.sleep(0.5)  # Đợi một chút trước khi thả chuột
-            d.touch.up(random_end_x, random_end_y)  # Thả chuột ở tọa độ kết thúc
-            
-            print(f"Đã kéo phần tử từ ({random_start_x}, {random_start_y}) đến ({random_end_x}, {random_end_y}).")
-        else:
-            print(f"Không tìm thấy phần tử với resourceId '{resource_id}'.")
-
-    def connect_wifi(self, ssid, password, device_id=None):
-        # Kết nối tới thiết bị
-        d = u2.connect(device_id) if device_id else u2.connect()
-
-        # Mở App Seting
-        d.app_start("com.android.settings")
-        time.sleep(2)
-
-        # Truy cập mục Wi-Fi (tùy dòng máy, có thể là "Wi-Fi" hoặc "Network & Internet")
-        if d(text="Kết nối").exists:
-            d(text="Kết nối").click()
-        else:
-            print("Không tìm thấy mục Wi-Fi trong Cài đặt.")
-            return
-
-        print("Đã vào mục Wi-Fi.")
-
-        time.sleep(2)
-        if d(text="Wi-Fi").exists:
-            d(text="Wi-Fi").click()
-        else:
-            print("Không tìm thấy mục Wi-Fi trong Cài đặt.")
-            return
-        # Tìm và click vào tên Wi-Fi cần kết nối
-        time.sleep(2)
-        if d(text=ssid).exists(5):
-            d(text=ssid).click()
-        else:
-            print(f"Không tìm thấy Wi-Fi có tên '{ssid}'")
-            return
-
-        time.sleep(1)
-
-        # Nếu có hiện khung nhập mật khẩu
-        if d.xpath('//*[@resource-id="com.android.settings:id/input_password"]').exists:
-            d.xpath('//*[@resource-id="com.android.settings:id/input_password"]').set_text(password)
-
-            time.sleep(0.5)
-
-            # Bấm nút "Kết nối"
-            if d(text="Kết nối").exists:
-                d(text="Kết nối").click()
-            elif d(text="Connect").exists:
-                d(text="Connect").click()
-            else:
-                print("Không tìm thấy nút Kết nối.")
-        else:
-            print("Không thấy khung nhập mật khẩu. Có thể đã kết nối trước đó hoặc Wi-Fi không yêu cầu mật khẩu.")
-
-        print(f"Đang cố gắng kết nối tới '{ssid}'...")
-
-        if d.xpath(f'//*[@text="{ssid}"]').exists:
-            print(f"Đã kết nối tới '{ssid}'...")
-
-        time.sleep(10)
-        # Roam
-
-        print(f"Bắt đầu add wifi cho Roam '{ssid}'...")
-        d.press("home")
-        print("Quay về màn hình chính...")
-
-        if d(text="Roam").exists(5):
-            print("Đã tìm thấy ứng dụng 'Roam'. Click vào Roam app...")
-            d(text="Roam").click()
-
-        if d(resourceId="com.dapp.metablox:id/rfl_event").exists(10):
-            print("Đã tìm thấy 'rfl_event'. Click vào 'add wifi'...")
-            d(resourceId="com.dapp.metablox:id/rfl_event").click()
-        
-        if d(resourceId="com.dapp.metablox:id/rll_own_wifi").exists(10):
-            print("Đã tìm thấy 'rll_own_wifi'. Click vào Wi-Fi của tôi...")
-            d(resourceId="com.dapp.metablox:id/rll_own_wifi").click()
-
-        if d(resourceId="com.dapp.metablox:id/ret_password").exists(10):
-            print("Đã tìm thấy trường nhập mật khẩu. Nhập mật khẩu...")
-            d(resourceId="com.dapp.metablox:id/ret_password").set_text(password)
-                        
-            # Bấm vào xác nhận
-            print("Đang bấm xác nhận sau khi nhập mật khẩu...")
-            d.xpath('//android.widget.ScrollView/android.widget.LinearLayout[1]/android.widget.FrameLayout[1]').click()
-            print("Đã nhập mật khẩu và bấm xác nhận.")
-            time.sleep(5)
-            # Sau khi bấm xác nhận, di chuyển bản đồ
-            print("Bắt đầu di chuyển bản đồ...")
-            resource_id = "com.dapp.metablox:id/fl_content"  # ResourceId của phần tử cần kéo
-
-            # Tạo tọa độ ngẫu nhiên cho điểm bắt đầu và kết thúc trong phạm vi
-            repeat_times = random.randint(1, 10)
-
-            for _ in range(repeat_times):
-                start_x = random.randint(100, 2500)
-                start_y = random.randint(100, 2500)
-                end_x = random.randint(2500, 3000)
-                end_y = random.randint(500, 3000)
-
-                print(f"[{_+1}/{repeat_times}] Drag from ({start_x}, {start_y}) to ({end_x}, {end_y})")
-                self.drag_element(d, resource_id, start_x, start_y, end_x, end_y)
-
-                time.sleep(random.uniform(0.2, 1.0))  # Optional: nghỉ ngẫu nhiên 0.2 - 1s giữa các lần kéo
-            time.sleep(5)
-            if d(resourceId="com.dapp.metablox:id/rtv_confirm").exists(10):
-                d(resourceId="com.dapp.metablox:id/rtv_confirm").click()
-                print("Click Confirm")
-            time.sleep(2)
-            if d(resourceId="com.dapp.metablox:id/rtv_add").exists(5):
-                d(resourceId="com.dapp.metablox:id/rtv_add").click()
-                print("Click Add wifi")
-            if d(resourceId="com.dapp.metablox:id/rtv_i_accept").exists(5):
-                print("Click accept")
-                d(resourceId="com.dapp.metablox:id/rtv_i_accept").click()
-            if d(resourceId="android:id/button1").exists(30):
-                print("Click kết nối")
-                d(resourceId="android:id/button1").click()
-                # Đợi phần tử "Go it" xuất hiện sau khi click
-            print("Đợi phần tử 'Go it' xuất hiện...")
-            time.sleep(2)
-            if d(resourceId="com.dapp.metablox:id/rtv_got_it").exists(30):
-                print("Đã tìm thấy phần tử 'Go it'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_got_it").click()
-
-            if  d(resourceId="com.dapp.metablox:id/rtv_done").exists(30):
-                print("Đã tìm thấy phần tử 'Done'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_done").click()
-
-            time.sleep(5)
-            if  d(resourceId="com.dapp.metablox:id/tv_event").exists(30):
-                print("Đã tìm thấy phần tử 'Check in bot'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/tv_event").click()
-            if  d(resourceId="com.dapp.metablox:id/rtv_check_in").exists(30):
-                print("Đã tìm thấy phần tử 'Check in'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_check_in").click()
-            if  d(resourceId="com.dapp.metablox:id/rtv_sign").exists(30):
-                print("Đã tìm thấy phần tử 'Confirm'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_sign").click()
-            if  d(resourceId="com.dapp.metablox:id/rtv_got_it").exists(30):
-                print("Đã tìm thấy phần tử 'Confirm'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_got_it").click()
-            if d(resourceId="com.dapp.metablox:id/img_point").exists(30):
-                print("Đã tìm thấy phần tử '10 point'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/img_point").click()
-            if  d(resourceId="com.dapp.metablox:id/rtv_got_it").exists(30):
-                print("Đã tìm thấy phần tử 'Confirm'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_got_it").click()
-            if  d(resourceId="com.dapp.metablox:id/rtv_done").exists(30):
-                print("Đã tìm thấy phần tử 'Done'. Click vào nó...")
-                d(resourceId="com.dapp.metablox:id/rtv_done").click()
-            time.sleep(5)
-            d.press("home")
-            time.sleep(1)
-
-            # Mở giao diện các ứng dụng gần đây
-            d.press("recent")
-            time.sleep(2)
-
-            # Bấm nút "Xóa tất cả" (Clear all)
-            if d(resourceId="com.sec.android.app.launcher:id/clear_all_button").exists(5):
-                d(resourceId="com.sec.android.app.launcher:id/clear_all_button").click()
-                print("Đã xóa toàn bộ ứng dụng đang chạy.")
-            elif d(description="Clear all").exists:  # Nếu dùng English
-                d(description="Clear all").click()
-                print("Đã xóa toàn bộ ứng dụng đang chạy.")
-            else:
-                print("Không tìm thấy nút 'Xóa tất cả'. Có thể thiết bị không hỗ trợ.")
-
     def generate_random_wifi_name(self):
         def random_string():
             return ''.join(random.choices(string.ascii_uppercase, k=3))
 
-        prefixes = [
+        # Giữ lại prefixes cũ
+        original_prefixes = [
         "CafeSua", "BunBoHue", "Pho24", "LauDe", "BoTo", "Highlands", "TheCoffeeHouse",
         "TrungNguyen", "Gogi", "HotpotStory", "KichiKichi", "TraSua", "RoyalTea",
         "ChayGarden", "ComTam", "QuanNho", "NhaHangSen", "BiaHoi", "VuaCua", "BanhMi",
@@ -263,324 +296,441 @@ class Main:
         "UrbanStation", "PhucLong", "CheeseCoffee", "TheRooftop", "Koi", "FeelingTea", "TocoToco", "DingTea"
         ]
         
-        while True:
-            name = f"{random.choice(prefixes)}_{random_string()}{random.randint(100, 999)}"
-            if name not in self.existing_names:
-                self.existing_names.append(name)
-                return name
-
-    # Only edit this function
-    async def _run_browser_tasks(self, browser: PlaywrightAPI, profile_name):
-            wifi_password = 'nextgensoft'
-            device_id = "R9JN70KQM9J"  # Hoặc "R9JN70KQM9J" nếu cần chỉ định
+        # Thêm các tên quán ăn Việt Nam
+        vietnamese_food_places = [
+            "QuanOc", "HuTieuNamVang", "BanhCanhCua", "ComSuon", "BunRieuCua", "BanhCuonNong", 
+            "ChaoLong", "GoiCuon", "NemRan", "BanhXeoMienTay", "MienLuon", "ChaBong", "BunOc", 
+            "CanhChua", "CaRiGa", "CanhKhoQua", "ThitKhoTrung", "CaKhoTo", "LauMam", "BotChien", 
+            "ChenComHaNoi", "PhoThin", "BunDauMamTom", "BanhMiHeoQuay", "CheThai", "TraDuaXiem", 
+            "MiXaoBo", "MiQuangEch", "BunMocHaNoi", "BunThangHaNoi", "MyYPho", "BoNeTaiChanh", 
+            "LauCua", "CaPheDen", "TraThachVai", "MyKho", "BoLucLac", "CaNuongMuoiOt", "GoiNgo",
+            "NuocMiaCayChem", "CheChuoi", "SuaChuaNepio", "SinhToBoDao", "NemChuaSC", "ThitChaQuay",
+            "BoBitTet", "KeoBanhDua", "XoiGa", "BoBiaTraTan", "BanhCanTrung"
+        ]
         
-            self.status[profile_name] = ("Go to admin...", "yellow")
-            await browser.open_url("http://192.168.2.1/cgi-bin/luci/admin/network/wireless")
+        # Thêm các tên người Việt Nam
+        vietnamese_names = [
+            "Thao", "Huong", "Linh", "Mai", "Hoa", "Trang", "Ngoc", "Nhung", "Lan", "Phuong", 
+            "Ha", "Yen", "Anh", "Van", "Quynh", "Nga", "Tram", "Chi", "Hang", "Thuy", 
+            "Tuan", "Minh", "Hoang", "Duc", "Hung", "Nam", "Thanh", "Dat", "Dung", "Quan", 
+            "Hieu", "Long", "Trung", "Cuong", "Duy", "Huy", "Khoa", "Phong", "Vinh", "Son",
+            "BacHo", "NhaBe", "CuChi", "GoVap", "ThuDuc", "PhuNhuan", "BinhThanh", "TanPhu",
+            "QuyNhon", "DaKao", "DongDa", "HaDong", "CauGiay"
+        ]
+        
+        # Kết hợp tất cả các prefix
+        combined_prefixes = original_prefixes + vietnamese_food_places + vietnamese_names
+        
+        # Các băng tần không có dấu _ ở đầu
+        frequency_bands = ["2.4G", "5G", "2.4G Guest", "5G Guest", "IOT", "Gaming", "Work", "Home"]
+        paired_bands = ["2.4G", "5G", "2.4G Guest", "5G Guest"]
+        
+        # Tạo danh sách tên cho trường hợp "Lau 1" đến "Lau 5"
+        lau_names = ["Thao", "Huong", "Linh", "Mai", "Hoa", "Trang", "Ngoc", "Nhung", "Lan", "Phuong", 
+                     "Ha", "Yen", "Anh", "Van", "Quynh", "Nga", "Tram", "Chi", "Hang", "Thuy", 
+                     "Tuan", "Minh", "Hoang", "Duc", "Hung", "Nam", "Thanh", "Dat", "Dung", "Quan"]
+        
+        # Tạo tên wifi
+        while True:
+            # Có 10% cơ hội tạo ra danh sách "Lau 1" đến "Lau 5"
+            if random.random() < 0.3:
+                lau_name = random.choice(lau_names)
+                lau_wifi_names = []
+                for i in range(1, 6):  # Tạo từ Lau 1 đến Lau 5
+                    name = f"{lau_name} Lau {i}"
+                    if name not in self.existing_names:
+                        self.existing_names.append(name)
+                        lau_wifi_names.append(name)
+                    else:
+                        # Nếu có tên bị trùng, bỏ qua tất cả và thử tên khác
+                        lau_wifi_names = []
+                        break
+                
+                # Nếu đã tạo đủ 5 tên không trùng
+                if len(lau_wifi_names) == 5:
+                    return lau_wifi_names
             
-            self.status[profile_name] = ("Waiting load done...", "yellow")
-            while True:
-                wifi_name = self.generate_random_wifi_name()
+            prefix = random.choice(combined_prefixes)
+            random_suffix = f"{random_string()}{random.randint(100, 999)}"
+            
+            # 50% cơ hội sử dụng định dạng cũ (với dấu gạch dưới)
+            if random.random() < 0.5:
+                name = f"{prefix}_{random_suffix}"
+                if name not in self.existing_names:
+                    self.existing_names.append(name)
+                    return [name]  # Trả về danh sách chỉ có 1 tên
+            else:
+                # Sử dụng định dạng mới với băng tần
+                band = random.choice(frequency_bands)
+                
+                # Nếu band là loại cần tạo cặp (2.4G/5G hoặc Guest)
+                if band in paired_bands:
+                    # Tạo tên chính
+                    name = f"{prefix} {band}"
+                    paired_name = None
+                    
+                    if name not in self.existing_names:
+                        self.existing_names.append(name)
+                        
+                        # Tạo tên wifi ghép cặp tương ứng
+                        if band == "2.4G":
+                            paired_name = f"{prefix} 5G"
+                        elif band == "5G":
+                            paired_name = f"{prefix} 2.4G"
+                        elif band == "2.4G Guest":
+                            paired_name = f"{prefix} 5G Guest"
+                        elif band == "5G Guest":
+                            paired_name = f"{prefix} 2.4G Guest"
+                        
+                        # Nếu có paired_name và chưa tồn tại
+                        if paired_name and paired_name not in self.existing_names:
+                            self.existing_names.append(paired_name)
+                            return [name, paired_name]  # Trả về cả 2 tên
+                        return [name]  # Trả về 1 tên nếu không có cặp
+                else:
+                    # Với các băng tần khác không cần tạo cặp
+                    name = f"{prefix} {band}"
+                    if name not in self.existing_names:
+                        self.existing_names.append(name)
+                        return [name]  # Trả về 1 tên
+            
+    def generate_random_password(self):
+        templatePassword = ["12345678", "22222222", "12356789", "camonquykhach", "xincamonquykhach", 
+                           "123456789", "87654321", "11111111", "11223344", "55555555", "99999999", 
+                           "11112222", "22223333", "33334444", "44445555", "55556666", "66667777",
+                           "77778888", "88889999", "12341234", "56785678"]
+        return random.choice(templatePassword)
+    
+    async def disable_wifi(self, browser: PlaywrightAPI):
+        hasDisabled = True
+        while hasDisabled:
+            hasDisabled = browser.element_exists("(//button[text()='Disable'])[3]")
+            if hasDisabled:            
+                await browser.click("(//button[text()='Disable'])[3]")  
+                await browser.sleep(5)
+      
+    async def remove_wifi(self, browser: PlaywrightAPI):
+        hasRemove = True
+        while hasRemove:
+            hasRemove = browser.element_exists("(//button[text()='Remove'])[3]")
+            if hasRemove:            
+                await browser.click("(//button[text()='Remove'])[3]")  
+                await browser.sleep(5)
+
+    async def run_browser_tasks(
+        self, browser: PlaywrightAPI, profile_name: str
+    ) -> None:
+        """Execute browser automation tasks"""
+        try:
+            passrouter = "hailata111"
+            
+            self.browser_manager.status_info("Go to admin...")
+            await browser.open_url("http://192.168.1.1/cgi-bin/luci/admin/network/wireless")
+            self.browser_manager.status_info("Waiting load done...")
+            
+            needlogin = await browser.element_exists('//h4[text()="Authorization Required"]')
+            if needlogin:
+                await browser.fill('//input[@id="luci_password"]', passrouter)
+                await browser.click('//button[text()="Log in"]')
+                await browser.sleep(3)
+            
+            #  Only disable wifi if it is enabled
+            onlyDisable = False
+            if onlyDisable:
+                await self.disable_wifi(browser)
+                self.browser_manager.status_success("Load done!")
+                await browser.sleep(2)
+                return 
+            
+            # Remove wifi if it exists
+            onlyRemove = False
+            if onlyRemove:
+                await self.remove_wifi(browser)
+                self.browser_manager.status_success("Load done!")
+                await browser.sleep(2)
+                return
+            
+            # Lấy danh sách tên wifi (có thể là 1, 2 hoặc 5 tên nếu là trường hợp "Lau")
+            wifi_names = self.generate_random_wifi_name()
+            
+            # Hiển thị thông báo về số lượng wifi sẽ thêm
+            self.browser_manager.status_info(f"Chuẩn bị thêm {len(wifi_names)} wifi...")
+            if len(wifi_names) == 5:
+                self.browser_manager.status_info(f"Đã phát hiện dạng 'Lau': {', '.join(wifi_names)}")
+            
+            # Sử dụng cùng một mật khẩu cho tất cả wifi trong cùng một nhóm
+            wifi_password = self.generate_random_password()
+            
+            # Lặp qua từng tên wifi để add
+            for index, wifi_name in enumerate(wifi_names):
+                # Đợi cho button "Add" xuất hiện
                 while True:
-                    ok = await browser.wait_for_selector("//button[text()='Add']")
+                    ok = await browser.wait_for_selector("(//button[text()='Add'])[2]")
                     if ok:
                         break
                     await browser.sleep(1)
                 
-                self.status[profile_name] = ("Click add...", "yellow")    
-                await browser.click("//button[text()='Add']")
+                self.browser_manager.status_info(f"Click add for {wifi_name} ({index+1}/{len(wifi_names)})...")    
+                await browser.click("(//button[text()='Add'])[2]")
                 
-                self.status[profile_name] = ("Generate name wifi...", "yellow")    
+                self.browser_manager.status_info(f"Setting name: {wifi_name}...")    
                 await browser.fill('//input[@value="OpenWrt"]', value=wifi_name)
                 
-                self.status[profile_name] = ("Click unspecified...", "yellow")    
+                self.browser_manager.status_info("Click unspecified...")    
                 await browser.click("//em[text()='unspecified']")
                 
-                self.status[profile_name] = ("Click Lan...", "yellow")  
-                await browser.sleep(2)
+                self.browser_manager.status_info("Click Lan...")  
                 await browser.click('//li[@data-value="lan"]')  
                 await browser.click('//li[@data-value="wan"]')
+                await browser.sleep(1)
                 
-                await browser.sleep(2)
-                
-                self.status[profile_name] = ("Click //a[text()='Wireless Security']...", "yellow") 
+                self.browser_manager.status_info("Click Wireless Security...") 
                 await browser.click("//a[text()='Wireless Security']")
+                await browser.sleep(1)
                 
-                self.status[profile_name] = ("Click //option[text()='No Encryption (open network)'] ...", "yellow") 
+                self.browser_manager.status_info("Setting encryption...") 
                 await browser.select_option("//div[label[text()='Encryption']]//*[@class='cbi-input-select']", value='psk2')
                 
-                self.status[profile_name] = ("Input //input[@id='widget.cbid.wireless.wifinet12._wpa_key']...", "yellow") 
+                self.browser_manager.status_info("Setting password...") 
                 await browser.fill('(//input[@type="password"])[4]', value=wifi_password)
                 
-                self.status[profile_name] = ("Click (//a[text()='Advanced Settings'])[last()]...", "yellow") 
+                self.browser_manager.status_info("Click Advanced Settings...") 
                 await browser.click("(//a[text()='Advanced Settings'])[last()]")
-                await browser.sleep(5)
-                self.status[profile_name] = ("Click //li[text()='driver default (undefined)']...", "yellow") 
+                await browser.sleep(1)
+                self.browser_manager.status_info("Setting MAC address...") 
                 # await browser.click("//li[text()='driver default (A2:21:4D:B6:0C:24)']")
                 await browser.click("//li[text()='driver default (undefined)']")
-
-                await browser.sleep(2)
-                self.status[profile_name] = ("Click //li[text()='randomly generated']...", "yellow") 
+                await browser.sleep(1)
+                self.browser_manager.status_info("Setting random MAC...") 
                 await browser.click("//li[text()='randomly generated']")
+                self.wifi_added.append({"name": wifi_name, "password": wifi_password})
+                await browser.click("(//button[text()='Save'])[2]")
                 
-                self.status[profile_name] = ("Click Save...", "yellow") 
-                await browser.click("(//button[text()='Save'])[last()]")
-                await browser.sleep(10)
-                self.status[profile_name] = ("Click Disabled...", "yellow") 
-                await browser.click("(//button[text()='Disable'])[1]") 
+                # Thông báo khi thêm thành công từng wifi
+                self.browser_manager.status_success(f"Đã thêm thành công {wifi_name} với mật khẩu: {wifi_password} ({index+1}/{len(wifi_names)})")
+                                
+            # Hiển thị tổng hợp khi hoàn thành tất cả
+            if len(wifi_names) > 1:
+                self.browser_manager.status_success(f"Đã thêm thành công {len(wifi_names)} wifi với mật khẩu: {wifi_password}")
+                
+            self.browser_manager.status_info("Saving configuration...") 
+            await browser.click("(//li[text()='Save & Apply'])")
+            await browser.sleep(10)
             
-                await browser.sleep(15)
-                self.status[profile_name] = ("Done!", "bold green")
             
-                self.connect_wifi(wifi_name, wifi_password, device_id)
+        except Exception as e:
+            self.browser_manager.status_error("Error during automation", e)
+            raise
         
-        
-        
-        
-        
-        
-        
+        finally:
+            if self.wifi_added:
+                wifi_list = "\n".join([f"- {wifi['name']} (pass: {wifi['password']})" for wifi in self.wifi_added])
+                console.print(f"\n[bold green]Danh sách WiFi đã thêm:[/bold green]\n{wifi_list}")
+                
+                # Lưu danh sách wifi vào file wifi.txt
+                try:
+                    wifi_file_path = os.path.join(os.getcwd(), "wifi.txt")
+                    mode = "a" if os.path.exists(wifi_file_path) else "w"
+                    
+                    with open(wifi_file_path, mode, encoding="utf-8") as wifi_file:
+                        # Thêm dòng phân cách với thời gian nếu là phiên thêm mới
+                        if mode == "a":
+                            wifi_file.write(f"\n--- Thêm wifi mới lúc: {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+                        else:
+                            wifi_file.write(f"--- Danh sách wifi tạo lúc: {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+                        
+                        # Ghi từng wifi vào file, mỗi wifi một dòng
+                        for wifi in self.wifi_added:
+                            wifi_file.write(f"{wifi['name']}, {wifi['password']}\n")
+                    
+                    console.print(f"[bold green]Đã lưu danh sách wifi vào file:[/bold green] {wifi_file_path}")
+                except Exception as e:
+                    console.print(f"[bold red]Lỗi khi lưu danh sách wifi vào file:[/bold red] {str(e)}")
+            else:
+                console.print("\n[bold yellow]Không có WiFi nào được thêm.[/bold yellow]")
+
+
+class Main:
+    """Main application class"""
+
+    def __init__(self):
+        self.config = ConfigManager.load_config()
+        self.browser_manager = BrowserManager()
+        self.automation_task = AutomationTask(self.browser_manager)
 
     async def start(self):
-        with console.status("[bold green]Starting...", spinner="dots") as status:
-            await asyncio.sleep(1)
-            self.profiles_to_run = self.get_profiles()
+        """Start the automation process"""
+        await asyncio.sleep(1)
+        
+        # Sử dụng Chrome với profile đầu tiên
+        profile = self.get_first_profile()
+        
+        # Initialize the Live display object for status updates
+        status_text = f"[cyan]Starting automation process...[/cyan]"
+        live = Live(status_text, console=console, refresh_per_second=4)
+        
+        console.print("[bold cyan]Đang sử dụng trình duyệt Google Chrome[/bold cyan]")
 
-            if not self.profiles_to_run:
-                console.print("[red]There are no profiles to run![/red]")
-                return
+        # Update status display function
+        def update_display():
+            status_text = f"[{self.browser_manager.status_color}]{self.browser_manager.status_message}[/{self.browser_manager.status_color}]"
+            live.update(status_text)
 
-            window_config = self.gpm_api.calculate_window_layout(
-                profiles_selected=self.profiles_to_run, max_workers=self.max_workers
-            )
-            self.window_configurations = {
-                config["id"]: config for config in window_config
-            }
+        # Set up a task to periodically update the display
+        async def status_updater():
+            while True:
+                update_display()
+                await asyncio.sleep(0.5)
 
-        with Live(console=console, refresh_per_second=10) as live:
+        # Start the live display
+        with live:
+            status_task = asyncio.create_task(status_updater())
+
             try:
-                tasks = []
-                self.live = live
-                ui_task = asyncio.create_task(self.update_ui())
-
-                for profile in self.profiles_to_run:
-                    if len(tasks) >= self.max_workers:
-                        done, pending = await asyncio.wait(
-                            tasks, return_when=asyncio.FIRST_COMPLETED
-                        )
-                        tasks = list(pending)
-
-                    async with self.semaphore:
-                        task = asyncio.create_task(self.process_run(profile))
-                        tasks.append(task)
-
-                await asyncio.gather(*tasks, return_exceptions=True)
-                ui_task.cancel()
-
-            except asyncio.CancelledError:
-                pass
+                await self.process_run(profile)
+            except Exception as e:
+                live.update(f"[red]Error during automation: {e}[/red]")
             finally:
-                if hasattr(self, "live"):
-                    self.live.update(self.render_status())
-                await asyncio.sleep(1)
-                self.live.stop()
-                ui_task.cancel()
+                status_task.cancel()
+                try:
+                    await status_task
+                except asyncio.CancelledError:
+                    pass
 
-    async def process_run(self, profile):
-        profile_id = profile.get("id")
-        profile_name = profile.get("name")
+    def get_first_profile(self) -> Optional[BrowserProfile]:
+        """Get the first available Chrome profile"""
+        try:
+            available_profiles = ConfigManager.get_available_profiles()
+            if not available_profiles:
+                console.print("[bold red]No Chrome profiles found![/bold red]")
+                return None
+
+            # Get the first profile
+            first_profile = available_profiles[0]
+            console.print(
+                f"\n[bold green]Using profile: {first_profile.name}[/bold green]"
+            )
+            return first_profile
+
+        except Exception as e:
+            console.print(f"[red]Error getting profile: {e}[/red]")
+            return None
+
+    async def process_run(self, profile: BrowserProfile):
+        """Process a single profile run"""
         browser = None
         retries = 0
-        
-        window_config = self.window_configurations.get(profile_id)
-        remote_debug = await self._start_browser_with_retry(
-            profile_id, window_config
-        )
-        if not remote_debug:
-            raise Exception("Failed to start browser after retry")
 
-        self.status[profile_name] = ("Connecting...", "yellow")
-        browser = await self._setup_browser(remote_debug)
-        self.status[profile_name] = ("Connected", "yellow")
-        
         try:
-            while retries <= config["time_retry"]:
+            while retries <= self.config.get("time_retry", DEFAULT_TIME_RETRY):
                 try:
                     if retries > 0:
-                        self.status[profile_name] = (f"Retrying...", "yellow")
-                    await self._run_browser_tasks(browser, profile_name)
-                    break  # Thoát khỏi vòng lặp nếu thành công
+                        self.browser_manager.status_info("Retrying...")
+
+                    browser = await self.browser_manager.setup_browser(profile.path if profile else None)
+                    self.browser_manager.status_info("Connected")
+
+                    await self.automation_task.run_browser_tasks(browser, profile.name if profile else "Default Browser")
+                    break
 
                 except asyncio.CancelledError:
-                    self.status[profile_name] = ("Stopping...", "bold yellow")
+                    self.browser_manager.status_warning("Stopping...")
                     break
                 except Exception as e:
-                    if mode == 'Debug':
-                        self.status[profile_name] = (f"\nDebug mode - Error: {str(e)}", "bold red")
-                        for _ in range(1800):  # Check for exit flag every 0.1 seconds for 50 seconds
+                    if MODE == "Debug":
+                        self.browser_manager.status_error("\nDebug mode - Error", e)
+                        for _ in range(1800):
                             if exit_flag:
                                 break
                             await asyncio.sleep(1)
                     else:
                         retries += 1
-                        self.status[profile_name] = (f"Error: {str(e)} (Retry {retries}/{config['time_retry']})", "bold red")
-                        if retries > config["time_retry"]:
-                            self.status[profile_name] = (f"Error: {str(e)} (Max retries reached)", "bold red")
+                        self.browser_manager.status_error(
+                            f"Error (Retry {retries}/{self.config.get('time_retry', DEFAULT_TIME_RETRY)})", 
+                            e
+                        )
+                        if retries > self.config.get("time_retry", DEFAULT_TIME_RETRY):
+                            self.browser_manager.status_error("Error (Max retries reached)", e)
                             break
-                        await asyncio.sleep(1)  # Chờ một chút trước khi thử lại
+                        await asyncio.sleep(1)
 
         finally:
-            await self._cleanup(browser, profile_id)
-
-    async def _start_browser_with_retry(self, profile_id, window_config):
-        for _ in range(2):  # Try twice
-            remote_debug = self.gpm_api.start(
-                profileId=profile_id,
-                isOneProfile=len(self.profiles_to_run) == 1,
-                winPos=window_config.get("winPos"),
-                winScale=window_config.get("winScale"),
-                winSize=window_config.get("winSize"),
-            )
-            if remote_debug:
-                return remote_debug
-            await asyncio.sleep(3)
-        return None
-
-    async def _setup_browser(self, remote_debug):
-        browser = PlaywrightAPI(remote_debug)
-        await browser.sleep(1)
-        await browser.connect()
-        return browser
-
-    async def _cleanup(self, browser: PlaywrightAPI, profile_id):
-        if browser:
-            await browser.quit_all()
-        await asyncio.sleep(1)
-        self.gpm_api.stop(profileId=profile_id)
-        await asyncio.sleep(1)
-
-    def get_profiles(self):
-        try:
-            list_profiles = self.gpm_api.get_profiles()
-            if not list_profiles:
-                console.print("[bold red]No profiles found in GPM Login![/bold red]")
-                return []
-
-            return [
-                profile
-                for profile in list_profiles
-                if profile.get("name", "").strip().lower()
-                in [p.strip().lower() for p in self.profiles_to_run]
-            ]
-        except Exception as e:
-            console.print(f"[red]Error get profile: {e}[/red]")
-            return []
-
-    async def update_ui(self):
-        while True:
-            self.live.update(self.render_status())
-            await asyncio.sleep(1)
-
-    def render_status(self):
-        return "\n".join(
-            f"[{color}]{profile}: {status}[/{color}]"
-            for profile, (status, color) in self.status.items()
-        )
+            await self.browser_manager.cleanup(browser)
 
 
+# Global variables
 exit_flag = False
 
+
 async def handle_exit():
+    """Handle program exit"""
     global exit_flag
     if exit_flag:
         return
 
-    exit_flag = True  # Đánh dấu đã nhấn thoát
+    exit_flag = True
     console.print("\n[bold yellow]The program is paused...[/bold yellow]")
-
-    await asyncio.sleep(1)  # Giữ chờ để in đúng thứ tự
-
+    await asyncio.sleep(1)
     console.print("[bold red]Stopping all browsers...[/bold red]\n")
 
-    # Đóng tất cả Playwright và task
     tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
     for task in tasks:
         task.cancel()
 
-    await asyncio.gather(*tasks, return_exceptions=True)  # Chờ tất cả task hủy
+    await asyncio.gather(*tasks, return_exceptions=True)
     await asyncio.sleep(0.5)
-
     console.print("\n[bold green]Exit successfully.[/bold green]")
     os._exit(0)
 
 
-async def main_wrapper():
-    main = Main(max_threads, is_hide_ui)
-    await main.start()
-
+def setup_signal_handlers():
+    """Setup signal handlers for graceful shutdown"""
+    def signal_handler(signum, frame):
+        # Create a task to handle exit in the asyncio event loop
+        if asyncio.get_event_loop().is_running():
+            asyncio.create_task(handle_exit())
+        else:
+            # If event loop is not running, exit immediately
+            console.print("\n[bold red]Force exiting...[/bold red]")
+            os._exit(1)
+            
+    # Register signal handlers
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
+    # On Windows, we can also handle CTRL_CLOSE_EVENT
+    if platform.system() == "Windows":
+        try:
+            signal.signal(signal.CTRL_CLOSE_EVENT, signal_handler)
+        except AttributeError:
+            pass  # Not available on all Python versions
+    
 if __name__ == "__main__":
     try:
         os.system("cls" if platform.system() == "Windows" else "clear")
         
-        def signal_handler(signum, frame):
-            asyncio.create_task(handle_exit())
+        # Setup signal handlers
+        setup_signal_handlers()
 
-        signal.signal(signal.SIGINT, signal_handler)
-        signal.signal(signal.SIGTERM, signal_handler)
+        # Load and validate configuration
+        config = ConfigManager.load_config()
 
-        if (
-            not os.path.exists(profiles_run_path)
-            or os.path.getsize(profiles_run_path) == 0
-        ):
-            console.print("[bold red]profiles_run.txt is empty or does not exist![/bold red]")
-            os._exit(0)
-
-        if not os.path.exists(config_path):
-            default_config = {"apiUrl": "http://127.0.0.1:19995"}
-            os.makedirs(os.path.dirname(config_path), exist_ok=True)
-            with open(config_path, "w", encoding="utf-8") as file:
-                json.dump(default_config, file, ensure_ascii=False, indent=4)
-
-        with open(config_path, "r", encoding="utf-8") as file:
-            config = json.load(file)
-
-        # Check if max_threads exists in config
-        if "max_threads" not in config:
-            max_threads = int(input("\nEnter max threads [10]: ") or "10")
-            config["max_threads"] = max_threads
-            with open(config_path, "w", encoding="utf-8") as file:
-                json.dump(config, file, ensure_ascii=False, indent=4)
-        else:
-            max_threads = config["max_threads"]
-        
-        # Add input time retry if error
+        # Get time_retry configuration
         if "time_retry" not in config:
-            time_retry = int(input("\nEnter time retry if run error [0]: ") or "0")
+            time_retry = int(
+                input("\nEnter time retry if run error [0]: ")
+                or str(DEFAULT_TIME_RETRY)
+            )
             config["time_retry"] = time_retry
-            with open(config_path, "w", encoding="utf-8") as file:
-                json.dump(config, file, ensure_ascii=False, indent=4)
-        else:
-            time_retry = config["time_retry"]
+            ConfigManager.save_config(config)
 
-        is_hide_ui = (
-            input("\nRuns the UI in the background? (y/N): ").strip().lower() == "y"
-        )
-        
-        console.print(
-            "\nConfiguration:\n"
-            f"[bold]Max threads[/bold]: {max_threads}\n"
-            f"[bold]Time retry[/bold]: {time_retry}\n"
-            f"[bold]Run UI in the background[/bold]: {is_hide_ui}\n"
-            f"To update the config, please edit the file config.json\n"
-        )
-
-        asyncio.sleep(3)
-        os.system("cls" if platform.system() == "Windows" else "clear")
-        asyncio.sleep(1)
-        
         console.print("\n[bold green]Welcome to Nextgen Automation Team![/bold green]")
-        console.print("\n[bold green]Starting the program... (Ctrl + C onetime to stop the program)[/bold green]\n")
+        console.print(
+            "\n[bold green]Starting the program... (Ctrl + C onetime to stop the program)[/bold green]\n"
+        )
 
-        asyncio.run(main_wrapper())
+        main = Main()
+        asyncio.run(main.start())
 
     except Exception as e:
         console.print(f"[red]Error app: {e}[/red]")

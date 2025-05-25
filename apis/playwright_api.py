@@ -23,6 +23,34 @@ class PlaywrightAPI:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.quit_all()
         
+    async def launch(self):
+        """Launch browser with specified options"""
+        try:
+            from playwright.async_api import async_playwright
+            self.playwright = await async_playwright().start()
+            
+            # Luôn sử dụng Chrome/Chromium
+            options = self.options if hasattr(self, 'options') else {}
+            
+            # Đảm bảo sử dụng Chrome nếu có thể
+            if 'channel' in options and options['channel'] == 'chrome':
+                # Sử dụng Chrome thay vì Chromium
+                self.browser = await self.playwright.chromium.launch_persistent_context(
+                    self.remote_debug,
+                    **options
+                )
+            else:
+                # Sử dụng Chromium mặc định
+                self.browser = await self.playwright.chromium.launch_persistent_context(
+                    self.remote_debug,
+                    **options
+                )
+                
+            self.page = await self.browser.new_page()
+            return self
+        except Exception as e:
+            raise Exception(f"Failed to launch browser: {str(e)}")
+        
     async def connect(self):
         try:
             self.playwright = await async_playwright().start()
@@ -434,7 +462,7 @@ class PlaywrightAPI:
         is_tap_random: bool = False,
         num_position_tap: int = 1,
         tap_count: int = 100,
-        time_limit: int | None = None,
+        time_limit: Union[int, None] = None,
         delay: float = 1,
         timeout: int = 5000
     ):
@@ -1132,9 +1160,9 @@ class PlaywrightAPI:
         
         # Nếu có text được truyền vào, thực hiện copy ngay
         if text:
-            await target_page.evaluate(f"""
-                navigator.clipboard.writeText("{text.replace('"', '\\"')}");
-            """)
+            await target_page.evaluate("""
+                navigator.clipboard.writeText(arguments[0]);
+            """, text)
         
         # Đọc giá trị hiện tại trong clipboard
         copied_text = await target_page.evaluate("window.lastCopiedText")

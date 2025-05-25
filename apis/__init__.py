@@ -1,2 +1,2 @@
-from .gpm_login_api import GPMLoginAPI
-from .playwright_api import PlaywrightAPI
+from apis.gpm_login_api import GPMLoginAPI
+from apis.playwright_api import PlaywrightAPI

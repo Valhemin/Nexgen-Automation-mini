@@ -13,4 +13,4 @@ __pycache__/
 !.vscode/launch.json
 app.log
 data/
-profiles_run.txt
+wifi.txt

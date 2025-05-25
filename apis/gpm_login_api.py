@@ -3,7 +3,7 @@ import asyncio
 import pyautogui
 import math
 import random
-from typing import TypedDict, Union, Literal, NotRequired
+from typing import TypedDict, Union, Literal, Optional
 
 class ResOpenProfileData(TypedDict):
     remoteDebuggingAddress: str
@@ -29,12 +29,12 @@ class ResponseGetGroupsData(TypedDict):
 
 class NewProfileData(TypedDict):
     profile_name: str
-    group_id: NotRequired[int]
-    raw_proxy: NotRequired[str]
-    startup_urls: NotRequired[str]
-    note: NotRequired[str]
-    color: NotRequired[str]
-    user_agent: NotRequired[Union[Literal['auto'], str]]
+    group_id: Optional[int]
+    raw_proxy: Optional[str]
+    startup_urls: Optional[str]
+    note: Optional[str]
+    color: Optional[str]
+    user_agent: Optional[Union[Literal['auto'], str]]
 
 
 class GPMLoginAPI():
