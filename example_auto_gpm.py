@@ -3,10 +3,10 @@ import asyncio
 import json
 import sys
 import platform
-import signal
+from apis.cli import run_cli
 import logging
 import time
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from rich.console import Console
 from rich.live import Live
@@ -24,7 +24,6 @@ console = Console()
 
 # Constants
 CONFIG_PATH = os.path.join(os.getcwd(), "config.json")
-MODE = "Debug"  # Debug or Release
 DEFAULT_API_URL = "http://127.0.0.1:19995"
 DEFAULT_MAX_THREADS = 10
 DEFAULT_TIME_RETRY = 0
@@ -37,9 +36,9 @@ RETRY_DELAY = 3
 class WindowConfig:
     """Configuration for browser window layout"""
 
-    winPos: Dict[str, int]
+    winPos: str
     winScale: float
-    winSize: Dict[str, int]
+    winSize: str
 
 
 class ConfigManager:
@@ -89,13 +88,21 @@ class BrowserManager:
         """Start browser with retry mechanism"""
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
-                remote_debug = self.gpm_api.start(
+                start = asyncio.create_task(asyncio.to_thread(
+                    self.gpm_api.start,
                     profileId=profile_id,
                     isOneProfile=is_one_profile,
                     winPos=window_config.winPos,
                     winScale=window_config.winScale,
                     winSize=window_config.winSize,
-                )
+                ))
+                try:
+                    remote_debug = await asyncio.shield(start)
+                except asyncio.CancelledError:
+                    # The HTTP request may still succeed after the task is cancelled.
+                    if await start:
+                        await self.cleanup(None, profile_id)
+                    raise
                 if remote_debug:
                     return remote_debug
             except Exception as e:
@@ -124,14 +131,12 @@ class BrowserManager:
                 f"[yellow]Warning: Error during browser cleanup: {e}[/yellow]"
             )
         finally:
-            await asyncio.sleep(1)
             try:
-                self.gpm_api.stop(profileId=profile_id)
+                await asyncio.to_thread(self.gpm_api.stop, profileId=profile_id)
             except Exception as e:
                 console.print(
                     f"[yellow]Warning: Error during profile stop: {e}[/yellow]"
                 )
-            await asyncio.sleep(1)
 
 
 class AutomationTask:
@@ -164,10 +169,11 @@ class Main:
     def __init__(self, max_threads: int, is_run_hide_ui: bool):
         self.config = ConfigManager.load_config()
         self.profiles_to_run = ConfigManager.get_selected_profiles()
+        if max_threads < 1:
+            raise ValueError("max_threads must be positive")
         self.max_workers = max_threads
-        self.semaphore = asyncio.Semaphore(max_threads)
         self.gpm_api = GPMLoginAPI(
-            apiUrl=self.config.get("apiUrl"), runHideUi=is_run_hide_ui
+            apiUrl=self.config.get("apiUrl") or DEFAULT_API_URL, runHideUi=is_run_hide_ui
         )
         self.browser_manager = BrowserManager(self.gpm_api)
         self.automation_task = AutomationTask(self.browser_manager)
@@ -176,108 +182,62 @@ class Main:
     async def start(self):
         """Start the automation process"""
         with console.status("[bold green]Starting...", spinner="dots") as status:
-            await asyncio.sleep(1)
-            self.profiles_to_run = self.get_profiles()
+            self.profiles_to_run = await asyncio.to_thread(self.get_profiles)
 
             if not self.profiles_to_run:
                 console.print("[red]There are no profiles to run![/red]")
                 return
 
-            window_config = self.gpm_api.calculate_window_layout(
-                profiles_selected=self.profiles_to_run, max_workers=self.max_workers
-            )
-            self.window_configurations = {
-                config["id"]: WindowConfig(**config) for config in window_config
-            }
-
+        failures = 0
         with Live(console=console, refresh_per_second=10) as live:
+            self.live = live
+            ui_task = asyncio.create_task(self.update_ui())
             try:
-                tasks = []
-                self.live = live
-                ui_task = asyncio.create_task(self.update_ui())
-
-                for profile in self.profiles_to_run:
-                    if len(tasks) >= self.max_workers:
-                        done, pending = await asyncio.wait(
-                            tasks, return_when=asyncio.FIRST_COMPLETED
-                        )
-                        tasks = list(pending)
-
-                    async with self.semaphore:
-                        task = asyncio.create_task(self.process_run(profile))
-                        tasks.append(task)
-
-                await asyncio.gather(*tasks, return_exceptions=True)
-                ui_task.cancel()
-
-            except asyncio.CancelledError:
-                pass
+                for offset in range(0, len(self.profiles_to_run), self.max_workers):
+                    batch = self.profiles_to_run[offset:offset + self.max_workers]
+                    layout = self.gpm_api.calculate_window_layout(batch, self.max_workers)
+                    self.window_configurations = {
+                        item["id"]: WindowConfig(item["winPos"], item["winScale"], item["winSize"])
+                        for item in layout
+                    }
+                    results = await asyncio.gather(
+                        *(self.process_run(profile) for profile in batch), return_exceptions=True
+                    )
+                    for profile, result in zip(batch, results):
+                        if isinstance(result, BaseException):
+                            failures += 1
+                            self.browser_manager.status[profile["name"]] = (str(result), "red")
             finally:
-                if hasattr(self, "live"):
-                    self.live.update(self.render_status())
-                await asyncio.sleep(1)
-                self.live.stop()
                 ui_task.cancel()
+                await asyncio.gather(ui_task, return_exceptions=True)
+                live.update(self.render_status())
+        if failures:
+            raise RuntimeError(f"{failures} profile(s) failed")
 
     async def process_run(self, profile: dict):
-        """Process a single profile run"""
-        profile_id = profile.get("id")
-        profile_name = profile.get("name")
-        browser = None
-        retries = 0
-
-        window_config = self.window_configurations.get(profile_id)
+        profile_id = profile["id"]
+        profile_name = profile["name"]
         remote_debug = await self.browser_manager.start_browser(
-            profile_id, window_config, len(self.profiles_to_run) == 1
+            profile_id, self.window_configurations.get(profile_id), len(self.profiles_to_run) == 1
         )
         if not remote_debug:
-            raise Exception("Failed to start browser after retry")
+            raise RuntimeError("Failed to start browser after retry")
 
-        self.browser_manager.status[profile_name] = ("Connecting...", "yellow")
-        browser = await self.browser_manager.setup_browser(remote_debug)
-        self.browser_manager.status[profile_name] = ("Connected", "yellow")
-
+        browser = None
         try:
-            while retries <= self.config.get("time_retry", DEFAULT_TIME_RETRY):
+            self.browser_manager.status[profile_name] = ("Connecting...", "yellow")
+            browser = await self.browser_manager.setup_browser(remote_debug)
+            retries = max(0, int(self.config.get("time_retry", DEFAULT_TIME_RETRY)))
+            for attempt in range(retries + 1):
                 try:
-                    if retries > 0:
-                        self.browser_manager.status[profile_name] = (
-                            f"Retrying...",
-                            "yellow",
-                        )
                     await self.automation_task.run_browser_tasks(browser, profile_name)
-                    break
-
-                except asyncio.CancelledError:
-                    self.browser_manager.status[profile_name] = (
-                        "Stopping...",
-                        "bold yellow",
-                    )
-                    break
-                except Exception as e:
-                    if MODE == "Debug":
-                        self.browser_manager.status[profile_name] = (
-                            f"\nDebug mode - Error: {str(e)}",
-                            "bold red",
-                        )
-                        for _ in range(1800):
-                            if exit_flag:
-                                break
-                            await asyncio.sleep(1)
-                    else:
-                        retries += 1
-                        self.browser_manager.status[profile_name] = (
-                            f"Error: {str(e)} (Retry {retries}/{self.config.get('time_retry', DEFAULT_TIME_RETRY)})",
-                            "bold red",
-                        )
-                        if retries > self.config.get("time_retry", DEFAULT_TIME_RETRY):
-                            self.browser_manager.status[profile_name] = (
-                                f"Error: {str(e)} (Max retries reached)",
-                                "bold red",
-                            )
-                            break
-                        await asyncio.sleep(1)
-
+                    self.browser_manager.status[profile_name] = ("Done", "green")
+                    return
+                except Exception:
+                    if attempt == retries:
+                        raise
+                    self.browser_manager.status[profile_name] = (f"Retry {attempt + 1}/{retries}", "yellow")
+                    await asyncio.sleep(1)
         finally:
             await self.browser_manager.cleanup(browser, profile_id)
 
@@ -289,11 +249,11 @@ class Main:
                 console.print("[bold red]No profiles found in GPM Login![/bold red]")
                 return []
 
+            selected = {name.strip().lower() for name in self.profiles_to_run}
             return [
                 profile
                 for profile in list_profiles
-                if profile.get("name", "").strip().lower()
-                in [p.strip().lower() for p in self.profiles_to_run]
+                if profile.get("name", "").strip().lower() in selected
             ]
         except Exception as e:
             console.print(f"[red]Error get profile: {e}[/red]")
@@ -313,46 +273,9 @@ class Main:
         )
 
 
-# Global variables
-exit_flag = False
-
-
-async def handle_exit():
-    """Handle program exit"""
-    global exit_flag
-    if exit_flag:
-        return
-
-    exit_flag = True
-    console.print("\n[bold yellow]The program is paused...[/bold yellow]")
-    await asyncio.sleep(1)
-    console.print("[bold red]Stopping all browsers...[/bold red]\n")
-
-    tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-    for task in tasks:
-        task.cancel()
-
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await asyncio.sleep(0.5)
-    console.print("\n[bold green]Exit successfully.[/bold green]")
-    os._exit(0)
-
-
-async def main_wrapper():
-    """Main wrapper function"""
-    main = Main(max_threads, is_hide_ui)
-    await main.start()
-
-
 if __name__ == "__main__":
     try:
         os.system("cls" if platform.system() == "Windows" else "clear")
-
-        def signal_handler(signum, frame):
-            asyncio.create_task(handle_exit())
-
-        signal.signal(signal.SIGINT, signal_handler)
-        signal.signal(signal.SIGTERM, signal_handler)
 
         # Load and validate configuration
         config = ConfigManager.load_config()
@@ -411,11 +334,10 @@ if __name__ == "__main__":
             "\n[bold green]Starting the program... (Ctrl + C onetime to stop the program)[/bold green]\n"
         )
 
-        asyncio.run(main_wrapper())
+        run_cli(Main(max_threads, is_hide_ui).start())
 
     except Exception as e:
         console.print(f"[red]Error app: {e}[/red]")
         sys.exit(1)
-    finally:
+    else:
         console.print("\n[bold green]Run Done ![/bold green]\n")
-        os._exit(0)

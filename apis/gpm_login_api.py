@@ -81,7 +81,7 @@ class GPMLoginAPI():
              
             url += f"&addination_args={' '.join(addinationArgs)}"
             
-            resp = requests.get(url).json()
+            resp = requests.get(url, timeout=(5, 60)).json()
             if(resp != None):
                 status = bool(resp['success'])
                 if(status):
@@ -89,7 +89,7 @@ class GPMLoginAPI():
                     return resp["remote_debugging_address"]
                 else:
                     if resp['message'] == 'ALREADY_OPEN':
-                        self.stop(profileId)
+                        # A pre-existing session belongs to another caller.
                         return None
                     else:
                         raise Exception(f'Profile with id - {profileId}, Error - {resp["message"]}')
@@ -103,14 +103,14 @@ class GPMLoginAPI():
     
     def stop(self, profileId: str):
         url = f"{self._apiUrl}{self.API_STOP_PATH}/{profileId}"
-        requests.get(url)
+        requests.get(url, timeout=(5, 15)).raise_for_status()
 
     def get_profiles(self, groupId: int = 1, sort: Literal[0,1,2,3] = 2, newApiUrl: str = None) -> ResponseGetProfilesData:
         try:
             if newApiUrl:
                 self._apiUrl = newApiUrl
             url = f"{self._apiUrl}{self.API_GET_PROFILES}?group_id={groupId}&sort={sort}&per_page=100000"
-            resp = requests.get(url).json()
+            resp = requests.get(url, timeout=(5, 60)).json()
             if(resp != None):
                 success = bool(resp['success'])
                 if(success):
@@ -123,7 +123,7 @@ class GPMLoginAPI():
     def get_groups(self) -> ResponseGetGroupsData:
         try:
             url = f"{self._apiUrl}{self.API_GET_GROUPS}"
-            resp = requests.get(url).json()
+            resp = requests.get(url, timeout=(5, 60)).json()
             if(resp != None):
                 success = bool(resp['success'])
                 if(success):
@@ -136,7 +136,7 @@ class GPMLoginAPI():
     def update_profile(self, profileId: str, newData: NewProfileData):
         try:
             url = f"{self._apiUrl}{self.API_UPDATE_PROFILE}/{profileId}"
-            requests.post(url, json=newData)
+            requests.post(url, json=newData, timeout=(5, 15))
         except Exception as e:
             print(f"Lỗi khi update profile {profileId}: {e}")
             return None

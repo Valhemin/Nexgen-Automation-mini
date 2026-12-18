@@ -3,10 +3,9 @@ import json
 import platform
 import asyncio
 import logging
-import time
-import signal
+from apis.cli import run_cli
 import sys
-from typing import Dict, List, Optional, Tuple, Any
+from typing import List, Optional
 from dataclasses import dataclass
 from rich.console import Console
 from rich.live import Live
@@ -24,7 +23,6 @@ console = Console()
 
 # Constants
 CONFIG_PATH = os.path.join(os.getcwd(), "config.json")
-MODE = "Debug"  # Debug or Release
 DEFAULT_MAX_THREADS = 3
 DEFAULT_TIME_RETRY = 0
 DEFAULT_SELECTED_PROFILES = []
@@ -228,7 +226,6 @@ class BrowserManager:
 
                 # Launch browser (with or without persistent context)
                 await browser.launch()
-                await browser.sleep(1)
                 return browser
             except Exception as e:
                 self.status_warning(f"Browser setup attempt {attempt+1}/{MAX_RETRY_ATTEMPTS} failed: {str(e)}")
@@ -243,29 +240,9 @@ class BrowserManager:
             return
             
         try:
-            # Attempt to close browser gracefully with timeout
-            cleanup_task = asyncio.create_task(browser.quit_all())
-            try:
-                await asyncio.wait_for(cleanup_task, timeout=5.0)
-            except asyncio.TimeoutError:
-                self.status_warning("Browser cleanup timed out, forcing closure")
-                # Let it continue, the browser will be force-closed
-                
-        except Exception as e:
-            # Log the error but don't let it crash the program
-            self.status_warning(f"Browser cleanup issue: {str(e)}")
-            
-            # For known connection closed errors, provide a more reassuring message
-            if "Connection closed" in str(e):
-                console.print(
-                    "[yellow]Info: Browser connection was already closed. This is normal and can be ignored.[/yellow]"
-                )
-            else:
-                console.print(
-                    f"[yellow]Warning: Error during browser cleanup: {e}[/yellow]"
-                )
-            # Suppress the error to prevent it from bubbling up
-            pass
+            await asyncio.wait_for(browser.quit_all(), timeout=10)
+        except Exception as exc:
+            self.status_warning(f"Browser cleanup issue: {exc}")
 
 
 class AutomationTask:
@@ -301,10 +278,12 @@ class AutomationTask:
 class Main:
     """Main application class"""
 
+    task_type = AutomationTask
+
     def __init__(self):
         self.config = ConfigManager.load_config()
         self.browser_manager = BrowserManager()
-        self.automation_task = AutomationTask(self.browser_manager)
+        self.automation_task = self.task_type(self.browser_manager)
 
     async def start(self):
         """Start the automation process"""
@@ -338,6 +317,7 @@ class Main:
                 await self.process_run(profile)
             except Exception as e:
                 live.update(f"[red]Error during automation: {e}[/red]")
+                raise
             finally:
                 status_task.cancel()
                 try:
@@ -366,99 +346,29 @@ class Main:
 
     async def process_run(self, profile: BrowserProfile):
         """Process a single profile run"""
-        browser = None
-        retries = 0
-
-        try:
-            while retries <= self.config.get("time_retry", DEFAULT_TIME_RETRY):
-                try:
-                    if retries > 0:
-                        self.browser_manager.status_info("Retrying...")
-
-                    browser = await self.browser_manager.setup_browser(profile.path if profile else None)
-                    self.browser_manager.status_info("Connected")
-
-                    await self.automation_task.run_browser_tasks(browser, profile.name if profile else "Default Browser")
-                    break
-
-                except asyncio.CancelledError:
-                    self.browser_manager.status_warning("Stopping...")
-                    break
-                except Exception as e:
-                    if MODE == "Debug":
-                        self.browser_manager.status_error("\nDebug mode - Error", e)
-                        for _ in range(1800):
-                            if exit_flag:
-                                break
-                            await asyncio.sleep(1)
-                    else:
-                        retries += 1
-                        self.browser_manager.status_error(
-                            f"Error (Retry {retries}/{self.config.get('time_retry', DEFAULT_TIME_RETRY)})", 
-                            e
-                        )
-                        if retries > self.config.get("time_retry", DEFAULT_TIME_RETRY):
-                            self.browser_manager.status_error("Error (Max retries reached)", e)
-                            break
-                        await asyncio.sleep(1)
-
-        finally:
-            await self.browser_manager.cleanup(browser)
+        retries = max(0, int(self.config.get("time_retry", DEFAULT_TIME_RETRY)))
+        for attempt in range(retries + 1):
+            browser = None
+            try:
+                browser = await self.browser_manager.setup_browser(profile.path if profile else None)
+                self.browser_manager.status_info("Connected")
+                await self.automation_task.run_browser_tasks(
+                    browser, profile.name if profile else "Default Browser"
+                )
+                return
+            except Exception as exc:
+                if attempt == retries:
+                    raise
+                self.browser_manager.status_error(f"Retry {attempt + 1}/{retries}", exc)
+            finally:
+                await self.browser_manager.cleanup(browser)
+            await asyncio.sleep(1)
 
 
-# Global variables
-exit_flag = False
-
-
-async def handle_exit():
-    """Handle program exit"""
-    global exit_flag
-    if exit_flag:
-        return
-
-    exit_flag = True
-    console.print("\n[bold yellow]The program is paused...[/bold yellow]")
-    await asyncio.sleep(1)
-    console.print("[bold red]Stopping all browsers...[/bold red]\n")
-
-    tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-    for task in tasks:
-        task.cancel()
-
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await asyncio.sleep(0.5)
-    console.print("\n[bold green]Exit successfully.[/bold green]")
-    os._exit(0)
-
-
-def setup_signal_handlers():
-    """Setup signal handlers for graceful shutdown"""
-    def signal_handler(signum, frame):
-        # Create a task to handle exit in the asyncio event loop
-        if asyncio.get_event_loop().is_running():
-            asyncio.create_task(handle_exit())
-        else:
-            # If event loop is not running, exit immediately
-            console.print("\n[bold red]Force exiting...[/bold red]")
-            os._exit(1)
-            
-    # Register signal handlers
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
-    
-    # On Windows, we can also handle CTRL_CLOSE_EVENT
-    if platform.system() == "Windows":
-        try:
-            signal.signal(signal.CTRL_CLOSE_EVENT, signal_handler)
-        except AttributeError:
-            pass  # Not available on all Python versions
-    
-if __name__ == "__main__":
+def run(app_type):
     try:
         os.system("cls" if platform.system() == "Windows" else "clear")
         
-        # Setup signal handlers
-        setup_signal_handlers()
 
         # Load and validate configuration
         config = ConfigManager.load_config()
@@ -477,12 +387,14 @@ if __name__ == "__main__":
             "\n[bold green]Starting the program... (Ctrl + C onetime to stop the program)[/bold green]\n"
         )
 
-        main = Main()
-        asyncio.run(main.start())
+        run_cli(app_type().start())
 
     except Exception as e:
         console.print(f"[red]Error app: {e}[/red]")
         sys.exit(1)
-    finally:
-        console.print("\n[bold green]Run Done ![/bold green]\n")
-        os._exit(0)
+    else:
+        console.print("[bold green]Run Done ![/bold green]")
+
+
+if __name__ == "__main__":
+    run(Main)

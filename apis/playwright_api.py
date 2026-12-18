@@ -1,5 +1,5 @@
-import random
 import asyncio
+import logging
 import random
 import os
 import time
@@ -16,6 +16,7 @@ class PlaywrightAPI:
             ws_endpoint: Remote debugging websocket URL or address (e.g. 127.0.0.1:9222)
         """
         self.remote_debug = ws_endpoint
+        self.playwright = None
         self.browser = None
         self.context = None
         self.page = None
@@ -24,33 +25,19 @@ class PlaywrightAPI:
         await self.quit_all()
         
     async def launch(self):
-        """Launch browser with specified options"""
+        """Start a persistent context and keep its handle for cleanup."""
         try:
-            from playwright.async_api import async_playwright
             self.playwright = await async_playwright().start()
-            
-            # Luôn sử dụng Chrome/Chromium
-            options = self.options if hasattr(self, 'options') else {}
-            
-            # Đảm bảo sử dụng Chrome nếu có thể
-            if 'channel' in options and options['channel'] == 'chrome':
-                # Sử dụng Chrome thay vì Chromium
-                self.browser = await self.playwright.chromium.launch_persistent_context(
-                    self.remote_debug,
-                    **options
-                )
-            else:
-                # Sử dụng Chromium mặc định
-                self.browser = await self.playwright.chromium.launch_persistent_context(
-                    self.remote_debug,
-                    **options
-                )
-                
-            self.page = await self.browser.new_page()
+            self.browser = await self.playwright.chromium.launch_persistent_context(
+                self.remote_debug, **getattr(self, "options", {})
+            )
+            self.context = self.browser
+            self.page = await self.context.new_page()
             return self
-        except Exception as e:
-            raise Exception(f"Failed to launch browser: {str(e)}")
-        
+        except (Exception, asyncio.CancelledError):
+            await self.quit_all()
+            raise
+
     async def connect(self):
         try:
             self.playwright = await async_playwright().start()
@@ -84,9 +71,9 @@ class PlaywrightAPI:
             
             return self.page
                 
-        except Exception as e:
+        except (Exception, asyncio.CancelledError):
             await self.quit_all()
-            raise e
+            raise
     
     """Dưới đây là 3 hàm dùng để chạy cùng lúc nhiều auto, không phải để chuyển tab"""
     async def new_page(self) -> AsyncPage:
@@ -196,14 +183,24 @@ class PlaywrightAPI:
             raise Exception(f"Error closing tab: {str(e)}")
 
     async def quit_all(self):
-        if self.page:
-            await self.page.close()
-        if self.context:
-            await self.context.close()
-        if self.browser:
-            await self.browser.close()
-        if hasattr(self, 'playwright'):
-            await self.playwright.stop()
+        # Detach before awaiting so concurrent cleanup cannot close a resource twice.
+        page, context, browser, runtime = self.page, self.context, self.browser, self.playwright
+        self.page = self.context = self.browser = self.playwright = None
+
+        if browser is context:
+            browser = None  # Persistent contexts own the browser.
+        cancelled = None
+        for resource, method in ((page, "close"), (context, "close"), (browser, "close"), (runtime, "stop")):
+            if resource is None:
+                continue
+            try:
+                await getattr(resource, method)()
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+            except Exception:
+                logging.warning("Could not release %s", type(resource).__name__, exc_info=True)
+        if cancelled is not None:
+            raise cancelled
 
     # Interaction
     async def click(self, selector: str, page: Optional[AsyncPage] = None, button: Literal['left', 'middle', 'right'] = 'left', click_count: int = 1, delay: float = 0.5, timeout: int = 5000):
@@ -466,110 +463,31 @@ class PlaywrightAPI:
         delay: float = 1,
         timeout: int = 5000
     ):
-        """Nếu tap_count được truyền, hàm sẽ đếm số lần chạm và dừng khi đạt số lượng tap_count.
-        Nếu chỉ có time_limit (ms), hàm sẽ chạm liên tục với khoảng cách giữa các lần chạm là 0 - 300ms cho đến khi hết thời gian time_limit.
-        Nếu cả hai đều được truyền, hàm sẽ dừng khi đạt một trong hai điều kiện (đủ số lần chạm hoặc hết thời gian).
-        Num position tap ý chỉ số vị trí chạm, mặc định là 1
-        """
-        try:
-            target_page: AsyncPage = page if page else self.page
-            script = f"""
-            function eventTouch(element, isTapRandom, numPositionTap, tapCount, timeLimit) {{
-            function createTouch(element, x, y) {{
-                return new Touch({{
-                    identifier: Date.now(),
-                    target: element,
-                    clientX: x,
-                    clientY: y,
-                    pageX: x + window.scrollX,
-                    pageY: y + window.scrollY,
-                    screenX: x + window.screenX,
-                    screenY: y + window.screenY,
-                }});
-            }}
+        """Tap a visible element until the count or time limit (milliseconds) is reached."""
+        if tap_count is None and time_limit is None:
+            raise ValueError("Provide a tap count or time limit")
+        if num_position_tap < 1:
+            raise ValueError("num_position_tap must be positive")
+        target_page = page if page is not None else self.page
+        locator = target_page.locator(selector).first
+        await locator.wait_for(state="visible", timeout=timeout)
+        deadline = None if time_limit is None else time.monotonic() + time_limit / 1000
+        taps = 0
+        while tap_count is None or taps < tap_count:
+            for _ in range(num_position_tap):
+                if deadline is not None and time.monotonic() >= deadline:
+                    return
+                position = None
+                if is_tap_random:
+                    box = await locator.bounding_box(timeout=timeout)
+                    if box is None:
+                        raise RuntimeError("Touch target is not visible")
+                    position = {"x": random.random() * box["width"], "y": random.random() * box["height"]}
+                await locator.tap(position=position, timeout=timeout)
+            taps += 1
+        if delay:
+            await asyncio.sleep(delay)
 
-            function triggerTouch(element, x, y) {{
-                const touch = createTouch(element, x, y);
-
-                const touchEventStart = new TouchEvent("touchstart", {{
-                    bubbles: true,
-                    cancelable: true,
-                    touches: [touch],
-                    targetTouches: [touch],
-                    changedTouches: [touch],
-                }});
-
-                element.dispatchEvent(touchEventStart);
-
-                const touchEventEnd = new TouchEvent("touchend", {{
-                    bubbles: true,
-                    cancelable: true,
-                    touches: [],
-                    targetTouches: [],
-                    changedTouches: [touch],
-                }});
-
-                element.dispatchEvent(touchEventEnd);
-            }}
-
-            function getRandomPosition(element) {{
-                const rect = element.getBoundingClientRect();
-                let x = rect.left + rect.width / 2;
-                let y = rect.top + rect.height / 2;
-                if (isTapRandom) {{
-                    x = rect.left + Math.random() * rect.width;
-                    y = rect.top + Math.random() * rect.height;
-                }}
-                return {{ x, y }};
-            }}
-
-            function tap(element, numPositionTap, tapCount, timeLimit ) {{
-                const startTime = Date.now();
-                let taps = 0;
-
-                function performTap() {{
-                    if (tapCount && taps >= tapCount) {{
-                        return;
-                    }}
-
-                    if (timeLimit && (Date.now() - startTime) >= timeLimit) {{
-                        return;
-                    }}
-
-                    // Perform taps with random positions
-                    for (let i = 0; i < numPositionTap; i++) {{
-                        const {{ x, y }} = getRandomPosition(element);
-                        triggerTouch(element, x, y);  // Trigger touch at a new random position each time
-                    }}
-
-                    taps += 1;
-
-                    // Random delay between 0 and 300ms
-                    const randomDelay = Math.floor(Math.random() * 300);
-
-                    setTimeout(performTap, randomDelay);
-                }}
-
-                performTap();
-            }}
-
-            if (element) {{
-                tap(element, numPositionTap, tapCount, timeLimit );
-            }}
-            }}
-        
-            eventTouch({element}, {is_tap_random}, {num_position_tap}, {tap_count}, {time_limit});
-            """
-            if time_limit is not None:
-                time_limit = time_limit * 1000
-            # Tìm phần tử để thực hiện chạm
-            element = await self.wait_for_selector(selector, page=target_page, timeout=timeout)
-            await self.run_js(script, page=target_page)
-            await self.sleep(delay)
-            
-        except Exception as e:
-            raise Exception(f"Không tìm thấy element {selector} để touch. Error: {e}")
-    
     async def fill(self, selector: str, value: str, page: Optional[AsyncPage] = None, timeout: int = 5000):
         """Ghi giá trị ngay lập tức vào một element"""
         target_page: AsyncPage = page if page else self.page
@@ -818,6 +736,7 @@ class PlaywrightAPI:
             overshoot_x, overshoot_y = x, y
         
         # Tạo đường cong easing
+        previous_progress = 0.0
         for i in range(steps):
             t = i / (steps - 1)
             
@@ -826,8 +745,8 @@ class PlaywrightAPI:
             progress = 1 - pow(1 - t, power)
             
             # Tính khoảng cách cho bước này
-            step_x = overshoot_x * (progress - (previous_progress if i > 0 else 0))
-            step_y = overshoot_y * (progress - (previous_progress if i > 0 else 0))
+            step_x = overshoot_x * (progress - previous_progress)
+            step_y = overshoot_y * (progress - previous_progress)
             previous_progress = progress
             
             # Thêm jitter nhỏ
@@ -3390,194 +3309,30 @@ class PlaywrightAPI:
             if point['pause']:
                 await asyncio.sleep(random.uniform(0.1, 0.5))
     
-    async def bypass_vercel_security_checkpoint(self, url: str, page: Optional[AsyncPage] = None, 
-                                     max_attempts: int = 3, timeout: int = 60000):
-        """
-        Cố gắng vượt qua điểm kiểm tra bảo mật của Vercel với thuật toán cải tiến
-        
-        Args:
-            url: URL cần truy cập
-            page: Trang để sử dụng, mặc định là self.page
-            max_attempts: Số lần thử tối đa
-            timeout: Thời gian chờ tối đa (ms)
-            
-        Returns:
-            bool: True nếu bypass thành công
-        """
-        target_page = page if page else self.page
-        
-        # Thiết lập headers giống trình duyệt thật
-        await target_page.set_extra_http_headers({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate",
-            "Referer": "https://www.google.com/",
-            "DNT": "1",
-            "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "cross-site",
-            "Sec-Fetch-User": "?1"
-        })
-        
-        # Thêm cookies để giả vờ đã truy cập trước đó
-        await target_page.context.add_cookies([{
-            'name': '_vercel_visited',
-            'value': '1',
-            'domain': urlparse(url).netloc,
-            'path': '/'
-        }])
-        
+    async def bypass_vercel_security_checkpoint(
+        self, url: str, page: Optional[AsyncPage] = None, max_attempts: int = 3, timeout: int = 60000
+    ) -> bool:
+        """Legacy entry point. A verification page requires manual intervention."""
+        target_page = page if page is not None else self.page
         for attempt in range(max_attempts):
             try:
-                # Truy cập URL với các tùy chọn thích hợp
-                await target_page.goto(url, wait_until='networkidle', timeout=timeout)
-                
-                # Kiểm tra xem có điểm kiểm tra bảo mật không
-                is_checkpoint = await target_page.evaluate('''
-                    () => {
-                        const selectors = [
-                            "text=Security Check",
-                            "text=Vercel Security",
-                            "[data-testid='security-checkpoint']",
-                            "form[action*='challenge']",
-                            "[id*='challenge']"
-                        ];
-                        
-                        for (const selector of selectors) {
-                            try {
-                                if (document.querySelector(selector)) {
-                                    return true;
-                                }
-                            } catch(e) {}
-                        }
-                        
-                        return document.body.textContent.includes("Security Check") || 
-                            document.body.textContent.includes("Vercel Security");
-                    }
-                ''')
-                
-                if is_checkpoint:
-                    print("Vercel security checkpoint detected, bypassing...")
-                    
-                    # 1. Mô phỏng hành vi người dùng trước khi tương tác
-                    await self.simulate_human_behavior(target_page)
-                    await self.perform_human_like_mouse_movements(target_page)
-                    await asyncio.sleep(random.uniform(1.0, 2.5))
-                    
-                    # 2. Tìm và xử lý các yếu tố bảo mật
-                    # Checkbox
-                    if await self.element_exists("[type='checkbox']", page=target_page, timeout=5000):
-                        checkbox = await target_page.query_selector("[type='checkbox']")
-                        if checkbox:
-                            box = await checkbox.bounding_box()
-                            if box:
-                                # Di chuyển chuột theo đường cong tự nhiên
-                                start_x = box['x'] + box['width'] * random.uniform(1.5, 2.5)
-                                start_y = box['y'] + box['height'] * random.uniform(1.5, 2.5)
-                                
-                                # Tạo điểm điều khiển cho đường cong Bezier
-                                control_x = (start_x + box['x'] + box['width']/2) / 2 + random.uniform(-20, 20)
-                                control_y = (start_y + box['y'] + box['height']/2) / 2 + random.uniform(-10, 10)
-                                
-                                # Di chuyển chuột theo đường cong
-                                steps = 15
-                                for i in range(steps + 1):
-                                    t = i / steps
-                                    # Đường cong bậc 2
-                                    pos_x = pow(1-t, 2) * start_x + 2 * (1-t) * t * control_x + pow(t, 2) * (box['x'] + box['width']/2)
-                                    pos_y = pow(1-t, 2) * start_y + 2 * (1-t) * t * control_y + pow(t, 2) * (box['y'] + box['height']/2)
-                                    
-                                    await target_page.mouse.move(pos_x, pos_y)
-                                    await asyncio.sleep(random.uniform(0.01, 0.03))
-                                
-                                # Nhấp chuột với độ trễ
-                                await target_page.mouse.click(
-                                    box['x'] + box['width'] / 2, 
-                                    box['y'] + box['height'] / 2,
-                                    delay=random.uniform(50, 150)
-                                )
-                                await asyncio.sleep(random.uniform(0.5, 1.0))
-                    
-                    # 3. Tìm và nhấn các nút xác nhận
-                    button_selectors = [
-                        "text=Verify",
-                        "text=Continue", 
-                        "text=I'm not a robot",
-                        "[type='submit']",
-                        "button:visible",
-                        "a.button",
-                        "[role='button']",
-                        "[aria-role='button']"
-                    ]
-                    
-                    for selector in button_selectors:
-                        if await self.element_exists(selector, page=target_page, timeout=2000):
-                            # Di chuyển đến nút một cách tự nhiên trước khi click
-                            button = await target_page.query_selector(selector)
-                            if button:
-                                await button.hover({force: true})
-                                await asyncio.sleep(random.uniform(0.2, 0.5))
-                                await button.click(delay=random.uniform(50, 120))
-                                break
-                    
-                    # 4. Xử lý các trường input khác nếu có
-                    input_selectors = ["input:not([type='checkbox'])", "textarea"]
-                    for selector in input_selectors:
-                        inputs = await target_page.query_selector_all(selector)
-                        for input_elem in inputs:
-                            # Chỉ điền nếu trường input được hiển thị
-                            if await input_elem.is_visible():
-                                await input_elem.click(force=True)
-                                # Nhập ký tự giống người dùng
-                                input_type = await input_elem.get_attribute('type') or ''
-                                if input_type.lower() == 'email':
-                                    await self.type(selector, "user@example.com", page=target_page, human_like=True)
-                                else:
-                                    await self.type(selector, "verification", page=target_page, human_like=True)
-                    
-                    # 5. Đợi quá trình xác minh hoàn tất
-                    await asyncio.sleep(random.uniform(2.0, 3.5))
-                    await target_page.wait_for_load_state('networkidle', timeout=timeout)
-                    
-                    # 6. Kiểm tra xem đã vượt qua chưa
-                    is_still_checkpoint = await target_page.evaluate('''
-                        () => {
-                            const selectors = [
-                                "text=Security Check",
-                                "text=Vercel Security",
-                                "[data-testid='security-checkpoint']",
-                            ];
-                            
-                            for (const selector of selectors) {
-                                try {
-                                    if (document.querySelector(selector)) {
-                                        return true;
-                                    }
-                                } catch(e) {}
-                            }
-                            
-                            return document.body.textContent.includes("Security Check") || 
-                                document.body.textContent.includes("Vercel Security");
-                        }
-                    ''')
-                    
-                    if not is_still_checkpoint:
-                        print("Successfully bypassed Vercel security")
-                        return True
-                else:
-                    # Không có điểm kiểm tra bảo mật
-                    return True
-            
-            except Exception as e:
-                print(f"Attempt {attempt+1} failed: {str(e)}")
-            
-            # Chờ một lúc trước khi thử lại với cách tiếp cận khác
-            await asyncio.sleep(random.uniform(1.5, 3.0))
-        
-        return False 
-    
+                response = await target_page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+                checkpoint = await target_page.evaluate("""
+                    () => /security check(point)?|vercel security|verifying your browser/i.test(
+                        document.title + " " + (document.body?.innerText || "")
+                    )
+                """)
+                if checkpoint:
+                    logging.warning("Browser verification required. Complete it manually.")
+                    return False
+                return response is None or response.ok
+            except Exception:
+                if attempt + 1 == max_attempts:
+                    logging.warning("Navigation failed", exc_info=True)
+                    return False
+                await asyncio.sleep(1)
+        return False
+
     async def auto_click_recapcha(self, reset_context: bool = False):
         """
         Tự động click vào nút "I'm not a robot" của Google reCAPTCHA và giải captcha
